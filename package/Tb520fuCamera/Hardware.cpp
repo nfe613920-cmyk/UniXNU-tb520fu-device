@@ -51,9 +51,10 @@ bool Hardware::claim(const Profile &v)
     if (!owner.enter(v,settle,lanes)) return false;
     unsigned data=sda(v);
     if (!m.open(0x126000,4096) || !m.open(cc,0x20000) || !m.open(cpas,4096) ||
-        !m.open(cci(v),4096) || !m.open(phy(v),8192) || !m.open(0xaccb000,0x2800) ||
+        !m.open(cci(v),4096) ||
+        (settle && (!m.open(phy(v),8192) || !m.open(0xaccb000,0x2800))) ||
         !m.open(rsc,0x10000) || !m.open(0x81c60000,0x20000) ||
-        !m.open(SM8550_APPS_SMMU_BASE,SM8550_APPS_SMMU_SIZE) ||
+        (settle && !m.open(SM8550_APPS_SMMU_BASE,SM8550_APPS_SMMU_SIZE)) ||
         !m.open(gpio(5),8) || !m.open(gpio(v.reset),8) || !m.open(gpio(100+v.mclk),8) ||
         !m.open(gpio(data),8) || !m.open(gpio(data+1),8) ||
         (m.get(gpio(5)+4)&3) || (m.get(gpio(v.reset)+4)&3)) {

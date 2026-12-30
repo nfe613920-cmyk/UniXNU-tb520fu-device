@@ -10,6 +10,7 @@ struct Grant {
     unsigned bank;
     uint8_t settle, lanes;
     bool exclusive, ldoi2Idle, ldoi3Ready, irqsQuiesced, dedicatedBank;
+    bool probeOnly=false;
 };
 
 // Synchronous service callbacks, never called in interrupt context. Visible
@@ -30,12 +31,14 @@ class ServiceOwner final : public Owner {
     const Services services;
     Grant grant{};
     unsigned token=0, slot=0, baseline=0;
+    bool probe=false;
     bool armed=false, installed=false, failed=false, stopping=false, drained=false;
     uint32_t dot[16*16]{};
 public:
     ServiceOwner(Machine &m, const Services &s) : bus(m), services(s) {}
     ServiceOwner(const ServiceOwner &)=delete;
     ServiceOwner &operator=(const ServiceOwner &)=delete;
+    void setProbe(bool value) { if (!token) probe=value; }
     bool enter(const Profile &, uint8_t &, uint8_t &) final;
     bool aggregate(const uint32_t minimum[5], uint32_t active[5], uint32_t idle[5]) final;
     bool bankIrq(unsigned bank, bool install) final;

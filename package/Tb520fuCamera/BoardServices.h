@@ -6,6 +6,7 @@
 namespace lapis_camera {
 struct ReceiverReport {
     unsigned slot, rx, rdi, violation, overflow, phy[11];
+    unsigned unknownPhy[11];
     bool fault;
 };
 class BoardServices {
@@ -14,6 +15,10 @@ class BoardServices {
     unsigned token=0, slot=0, mx=0, arc=0;
     unsigned saved[256]{}, pixels[256]{};
     ReceiverReport report{};
+    bool held=false, probe=false;
+    bool quiet(bool initial);
+    bool acquire(unsigned index,Grant &grant);
+    void release();
     bool panel(unsigned &edge);
     bool matches();
     bool reserve(unsigned index, Grant &grant);

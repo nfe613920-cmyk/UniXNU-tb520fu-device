@@ -31,7 +31,8 @@ def stage(name):
         otg["defer_constructor"](out / (unit+".o"), dest / name, "__GLOBAL__sub_I_"+unit+".cpp")
     else:
         shutil.copyfile(src, dest / name)
-    otg["relocate_text_rodata"](dest / name)
+    if name != "NativeLegacyDisplay.late.o":
+        otg["relocate_text_rodata"](dest / name)
     return dest / name
 
 
@@ -53,7 +54,7 @@ for unit in ("CameraService.late", "BoardServices", "ServiceOwner", "Session", "
     args.append(stage(unit+".o"))
 
 # Use each common implementation once, replacing members of private copies.
-replace = set(("Macos27Services LapisVblank LapisRefresh Backlight Tb520fuAudio Tb520fuSensors "
+replace = set(("NativeLegacyDisplay.late Macos27Services LapisVblank LapisRefresh Backlight Tb520fuAudio Tb520fuSensors "
                "Tb520fuOtg.late CdcXnu Wifi Tb520fuIrisVideo Tb710fuA750Driver Sm8550AppsSmmu "
                "ArmSmmu4K ArmSmmu4KProgram ArmSmmu4KContext QcomRpmh").split())
 archives = next(j.glob("*.link/*.linkarchives"))
@@ -79,7 +80,7 @@ info = output("file", kernel)[0]
 symbols = set(output("llvm-nm", "-jU", kernel))
 for sym in ("_lapis_camera_register", "__GLOBAL__sub_I_CameraService.cpp",
             "_lapis_camera_reserved_bank", "_native_tb520fu_services_start",
-            "_lapis_panel_edge", "_lapis_gpu_mx_plus_one", "_lapis_iris_arc_pair"):
+            "_lapis_camera_writer_enter", "_lapis_camera_scanout_ready", "_lapis_panel_edge", "_lapis_gpu_mx_plus_one", "_lapis_iris_arc_pair"):
     if sym not in symbols:
         raise SystemExit("Missing "+sym)
 if "arm64e" not in info or "NOUNDEFS" not in info or output("llvm-nm", "-ju", kernel):

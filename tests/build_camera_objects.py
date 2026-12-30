@@ -68,6 +68,20 @@ for name in ("Macos27Services.cpp", "LapisVblank.cpp", "LapisRefresh.cpp", "Tb52
     subprocess.run(cmd, cwd=rec["directory"], check=True)
     objects.append(obj)
 
+# Rebuild the actual writer, not just the vblank observation side.
+gop = tree / "drivers/GopFramebuffer"
+source = out / "NativeLegacyDisplay.cpp"
+source.write_text(helper["transform_display"]((gop / source.name).read_text(), camera=True))
+obj = out / "NativeLegacyDisplay.o"
+display = build / "tb520fu-gop-display"
+cmd = helper["compile_command"](cpp, source, obj, [display, gop, *includes],
+                                ["-include", str(display / "macos-target.h"), "-DNATIVE_LEGACY_MACOS=1"])
+subprocess.run(cmd, cwd=cpp["directory"], check=True)
+objects.append(obj)
+imports = subprocess.check_output(["llvm-nm", "-ju", obj], text=True).splitlines()
+for hook in ("_lapis_camera_writer_enter", "_lapis_camera_writer_leave", "_lapis_camera_scanout_ready"):
+    if hook not in imports:
+        raise SystemExit("Display missing camera hook: "+hook)
 for obj in objects:
     info = subprocess.check_output(["file", str(obj)], text=True).strip()
     if "Mach-O 64-bit arm64e" not in info:

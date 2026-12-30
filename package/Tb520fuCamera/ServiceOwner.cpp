@@ -32,13 +32,15 @@ bool ServiceOwner::enter(const Profile &p, uint8_t &settle, uint8_t &lanes)
         !s.dismiss || !s.receiverFault || __atomic_exchange_n(&busy,1,__ATOMIC_ACQUIRE))
         return false;
     grant={};
+    grant.probeOnly=probe;
     if (!s.reserve(s.cookie,p.slot,grant)) {
         __atomic_store_n(&busy,0,__ATOMIC_RELEASE);
         return false;
     }
-    if (!grant.exclusive || !grant.ldoi2Idle || !grant.ldoi3Ready || !grant.irqsQuiesced ||
-        !grant.dedicatedBank || grant.bank>=sizeof(interrupts)/sizeof(*interrupts) ||
-        (line.id && line.id!=interrupts[grant.bank])) {
+    if (grant.probeOnly!=probe || !grant.exclusive || !grant.ldoi3Ready || !grant.irqsQuiesced ||
+        (!probe && (!grant.ldoi2Idle || !grant.dedicatedBank ||
+                    grant.bank>=sizeof(interrupts)/sizeof(*interrupts) ||
+                    (line.id && line.id!=interrupts[grant.bank])))) {
         s.release(s.cookie);
         __atomic_store_n(&busy,0,__ATOMIC_RELEASE);
         return false;
@@ -57,8 +59,8 @@ bool ServiceOwner::enter(const Profile &p, uint8_t &settle, uint8_t &lanes)
         leave();
         return false;
     }
-    settle=grant.settle;
-    lanes=grant.lanes;
+    settle=probe ? 0 : grant.settle;
+    lanes=probe ? 0 : grant.lanes;
     return true;
 }
 
@@ -86,7 +88,7 @@ bool ServiceOwner::aggregate(const unsigned minimum[5], unsigned active[5], unsi
 
 bool ServiceOwner::bankIrq(unsigned bank, bool install)
 {
-    if (!token || grant.bank!=bank || installed==install) return false;
+    if (probe || !token || grant.bank!=bank || installed==install) return false;
     unsigned id=interrupts[bank];
     if (install) {
         if (events()!=baseline) return false;

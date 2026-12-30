@@ -5,11 +5,12 @@ namespace lapis_camera {
 Session::Session(const Services &services)
     : owner(machine,services), hardware(machine,owner), board(hardware), sensor(board) {}
 
-Result Session::probe(unsigned slot) { return sensor.probe(slot); }
+Result Session::probe(unsigned slot) { owner.setProbe(true); return sensor.probe(slot); }
 
 Result Session::capture(unsigned slot, const void *&raw)
 {
     raw=nullptr;
+    owner.setProbe(false);
     Result status=sensor.capture(slot);
     if (status!=Result::ok) return status;
     raw=hardware.data();

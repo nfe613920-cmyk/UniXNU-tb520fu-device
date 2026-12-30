@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "BoardServices.h"
+#include "DisplayLease.h"
 #include "../LapisScanout.h"
 
 extern "C" {
@@ -16,9 +17,12 @@ extern volatile uint32_t native_legacy_panel_off;
 }
 
 namespace {
-// When CDC is linked, require its one-time rail acknowledgement as well.
-bool usbReady() { return !lapis_usb_ldoi3_mv || lapis_usb_ldoi3_mv()==1200; }
-unsigned reserved=~0u;
+// No other verified provider for the shared 1.2 V rail in this dev kernel.
+bool usbReady() { return lapis_usb_ldoi3_mv && lapis_usb_ldoi3_mv()==1200; }
+// One writer count with an exclusive high bit for the stationary GOP.
+constexpr unsigned exclusive=1u<<31, gic=0x17100000, rsc=0x17a20000;
+unsigned writers, linearReady, reserved=~0u;
+lapis_camera::BoardServices *lease;
 constexpr unsigned mdp=0xae01000, ife=0xaccb000;
 constexpr unsigned first=lapis_scan::base+32*lapis_scan::stride+(2944-48)*4;
 unsigned pixel(unsigned i) { return first+(i/16)*lapis_scan::stride+(i%16)*4; }
@@ -35,32 +39,107 @@ extern "C" unsigned lapis_camera_reserved_bank()
     return __atomic_load_n(&reserved,__ATOMIC_ACQUIRE);
 }
 
+extern "C" void lapis_camera_scanout_ready(bool linear)
+{
+    __atomic_store_n(&linearReady,unsigned(linear),__ATOMIC_RELEASE);
+}
+extern "C" bool lapis_camera_writer_enter()
+{
+    unsigned n=__atomic_load_n(&writers,__ATOMIC_ACQUIRE);
+    while (n<exclusive-1)
+        if (__atomic_compare_exchange_n(&writers,&n,n+1,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))
+            return true;
+    return false;
+}
+extern "C" void lapis_camera_writer_leave()
+{
+    __atomic_sub_fetch(&writers,1,__ATOMIC_RELEASE);
+}
+
 namespace lapis_camera {
+bool BoardServices::quiet(bool initial)
+{
+    unsigned typer=m.get(gic+4);
+    if (typer==~0u || (typer&31)<19) return false;
+    // INTIDs from lapis DT. Never mask a peer or clear its pending interrupt.
+    constexpr unsigned phys[]={154,509,510};
+    const unsigned ids[]={slot==1 ? 459u : 458u,phys[slot],637,638};
+    for (unsigned i=0;i<(probe ? 1u : 4u);++i) {
+        unsigned off=4*(ids[i]/32), bit=1u<<(ids[i]%32);
+        if ((m.get(gic+0x100+off)|m.get(gic+0x300+off))&bit) return false;
+        if (initial && (m.get(gic+0x200+off)&bit)) return false;
+    }
+    return true;
+}
+void BoardServices::release()
+{
+    if (!held) return;
+    m.close();
+    held=false;
+    __atomic_store_n(&writers,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&lease,static_cast<BoardServices *>(nullptr),__ATOMIC_RELEASE);
+}
 bool BoardServices::reserve(unsigned index,Grant &g)
 {
-    if (index>=3 || token || !policy.ready() || !usbReady()) return false;
-    mx=lapis_gpu_mx_plus_one();
-    arc=lapis_iris_arc_pair();
-    if (!mx || mx>16 || (arc&0xfffff0f0u)!=0x10000) return false;
-    if (!m.open(mdp,0x16000) || !m.open(first,15*lapis_scan::stride+64) ||
-        !m.open(ife,0x2800) || !m.open(phy(index),8192) ||
-        !m.open(SM8550_APPS_SMMU_BASE,SM8550_APPS_SMMU_SIZE) || !m.lock(Shared::smmu)) {
-        m.close();
+    if (index>=3 || held || token || !policy.ready(!g.probeOnly) ||
+        !__atomic_load_n(&linearReady,__ATOMIC_ACQUIRE) || !usbReady()) return false;
+    BoardServices *none=nullptr;
+    if (!__atomic_compare_exchange_n(&lease,&none,this,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))
+        return false;
+    unsigned idle=0;
+    if (!__atomic_compare_exchange_n(&writers,&idle,exclusive,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&lease,static_cast<BoardServices *>(nullptr),__ATOMIC_RELEASE);
         return false;
     }
+    held=true;
+    slot=index;
+    probe=g.probeOnly;
+    if (acquire(index,g)) return true;
+    release();
+    return false;
+}
+bool BoardServices::acquire(unsigned index,Grant &g)
+{
+    if (!m.open(gic,4096) || !quiet(true) || !m.open(rsc,0x2000) ||
+        !m.open(0x81c60000,0x20000) || !m.open(0xadf3000,4096) ||
+        (m.get(0xadf32bc)&0x80000001u)!=1 || !m.lock(Shared::rpmh)) return false;
+    // Verify the actual APSS voter, not stale TCS command data. Keep the
+    // logical lease through rollback, but release TCS2 between transactions.
+    QcomRpmhResource mm{},ldo{};
+    constexpr unsigned own=rsc+0xd00+1344;
+    bool available=m.get(rsc)==0x30200 && m.get(rsc+12)==0x800c8104 &&
+        m.get(own+0x28)==1 && !m.get(own+0x24) && !m.get(own+0x2c) &&
+        !(m.get(rsc+0xd04)&4) && m.lookup("MM0",mm) && (mm.address>>16&7)==5 &&
+        m.lookup("ldoi2",ldo) && (ldo.address>>16&7)==4 && usbReady();
+    mx=lapis_gpu_mx_plus_one();
+    arc=lapis_iris_arc_pair();
+    m.unlock(Shared::rpmh);
+    if (!available || !mx || mx>16 || (arc&0xfffff0f0u)!=0x10000) return false;
+    if (!m.open(mdp,0x16000) || !m.open(first,15*lapis_scan::stride+64) ||
+        !__atomic_load_n(&linearReady,__ATOMIC_ACQUIRE)) return false;
+    report={};
+    report.slot=index;
+    if (probe) {
+        g={{arc&255,(arc>>8)&255,mx-1,0x60000001,policy.mm0},~0u,0,0,
+           true,false,true,true,false,true};
+        return true;
+    }
+    if (!m.open(ife,0x2800) || !m.open(phy(index),8192) ||
+        !m.open(SM8550_APPS_SMMU_BASE,SM8550_APPS_SMMU_SIZE) || !m.lock(Shared::smmu)) return false;
     const uint16_t streams[]={0x800,0x820};
     const sm8550_apps_smmu_io io{&m,smmuRead,unexpectedWrite};
     sm8550_apps_smmu_domain d{};
-    bool ok=!sm8550_apps_smmu_pick(&io,streams,2,&d) && d.bank<96 &&
-        (lapis_camera_reserved_bank()==~0u || lapis_camera_reserved_bank()==d.bank);
+    // Restrict the picker before it reads any context bank. A permission
+    // for one bank cannot authorize a fallback bank. Serialize with peers.
+    unsigned previous=lapis_camera_reserved_bank();
+    if (previous==~0u) __atomic_store_n(&reserved,policy.bank,__ATOMIC_RELEASE);
+    bool ok=lapis_camera_reserved_bank()==policy.bank &&
+            !sm8550_apps_smmu_pick(&io,streams,2,&d) && d.bank==policy.bank;
+    if (!ok && previous==~0u) __atomic_store_n(&reserved,~0u,__ATOMIC_RELEASE);
     // ArmCpu retains the callback until shutdown. Keep the bank out of peer
     // candidate lists even after the context and all mapping slots are free.
-    if (ok) __atomic_store_n(&reserved,d.bank,__ATOMIC_RELEASE);
     m.unlock(Shared::smmu);
-    if (!ok) { m.close(); return false; }
-    slot=index;
-    report={};
-    report.slot=slot;
+    if (!ok) return false;
     g={{arc&255,(arc>>8)&255,mx-1,0x60000001,policy.mm0},d.bank,
        policy.settle(index),policy.lanes(index),true,true,true,true,true};
     return true;
@@ -68,7 +147,8 @@ bool BoardServices::reserve(unsigned index,Grant &g)
 
 bool BoardServices::panel(unsigned &edge)
 {
-    if (__atomic_load_n(&native_legacy_panel_off,__ATOMIC_ACQUIRE) ||
+    if (!held || !quiet(false) || !__atomic_load_n(&linearReady,__ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&native_legacy_panel_off,__ATOMIC_ACQUIRE) ||
         !lapis_panel_lit() || !lapis_panel_edge(&edge) || (m.get(mdp+0x15018)&3)) return false;
     return lapis_scan::linear([this](unsigned offset) { return m.get(mdp+offset); });
 }
@@ -120,7 +200,7 @@ void BoardServices::dismiss(unsigned id)
 
 bool BoardServices::inspect(unsigned index)
 {
-    if (!token || slot!=index) return true;
+    if (probe || !token || slot!=index) return true;
     // PixelOS camera.ko cam_ife_csid_lite_880_{rx,path}_irq_desc and
     // csiphy_v2_2_0. Sample before W1C and never clear a peer's interrupt.
     report.rx |= m.get(ife+0x9c);
@@ -134,7 +214,10 @@ bool BoardServices::inspect(unsigned index)
     for (unsigned i=0;i<11;++i) {
         unsigned v=m.get(phy(slot)+0x10b0+4*i);
         report.phy[i] |= v;
-        report.fault |= v==~0u || (v&policy.phyError[i]);
+        // Unknown transitions are not classified as PHY errors. Withhold
+        // the frame until a per-bit decoder proves they are benign.
+        report.unknownPhy[i] |= v & ~policy.phyError[i];
+        report.fault |= report.unknownPhy[i] || (v&policy.phyError[i]);
     }
     return report.fault;
 }
@@ -142,7 +225,7 @@ Services BoardServices::callbacks()
 {
     return {this,
         [](void *c,unsigned i,Grant &g) { return static_cast<BoardServices *>(c)->reserve(i,g); },
-        [](void *c) { static_cast<BoardServices *>(c)->m.close(); },
+        [](void *c) { static_cast<BoardServices *>(c)->release(); },
         [](void *c,unsigned t,const uint32_t *v,unsigned n) {
             return static_cast<BoardServices *>(c)->present(t,v,n);
         },

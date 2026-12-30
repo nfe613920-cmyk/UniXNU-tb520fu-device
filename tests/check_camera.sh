@@ -10,6 +10,7 @@ src=$dev/package/Tb520fuCamera
 vendor=repos/proprietary_vendor_lenovo_TB520FU/proprietary/vendor/lib64/camera
 dtb=inputs/tb520fu/device-dump/live.dtb
 python3 -B "$dev/tests/check_camera_phy.py"
+python3 -B "$dev/tests/check_camera_smmu.py"
 python3 -B "$dev/scripts/lapis-camera.py" "$vendor" "$dtb" "$out/LapisTables.inc"
 flags=(-std=c++17 -DLAPIS_CAMERA_TEST -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -no-pie -fno-sanitize-recover=all -I"$out")
 for name in scanout camera camera_cci camera_rails camera_controller; do

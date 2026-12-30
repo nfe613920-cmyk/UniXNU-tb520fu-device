@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "../package/Tb520fuCamera/BoardServices.h"
 #include "CameraCciModel.h"
+#include "../package/Tb520fuCamera/DisplayLease.h"
 #include <map>
 #include <vector>
 #include <cstdio>
@@ -23,6 +24,8 @@ void *context;
 
 struct ModelBus final : Machine, Owner {
     std::map<unsigned,unsigned> regs;
+    bool integrated=false, mappedReceiver=false;
+    unsigned mm0=0;
     unsigned slot, port, opened=0, allocations=0, polls=0, shared=0, releases=0, enables=0;
     bool held=false, irqOn=false, dataReady=false, tablesReady=false, cpu=false;
     bool streaming=false, fenced=false, locked=false;
@@ -31,6 +34,7 @@ struct ModelBus final : Machine, Owner {
     uint64_t *tables=nullptr;
     uint8_t *frame=nullptr;
     ModelBus(unsigned s, Failure f) : slot(s),port(s==1 ? 0xac16000 : 0xac15000),fail(f) {
+        regs[0x17100004]=31;
         regs[rsc]=0x30200; regs[rsc+12]=0x800c8104;
         regs[own+0x28]=fail!=busyTcs;
         regs[sm]=1<<10; regs[sm+32]=0x48000080;
@@ -68,6 +72,7 @@ struct ModelBus final : Machine, Owner {
     bool receiverError() override { return false; }
     bool open(unsigned a,unsigned) override {
         assert(held && a!=0xf177000 && a!=0xf148000 && a!=0xf149000);
+        if (a==sm || a==ife || (a>=0xace4000 && a<=0xacee000)) mappedReceiver=true;
         return ++opened!=8 || fail!=window;
     }
     void close() override { opened=0; }
@@ -164,9 +169,10 @@ struct ModelBus final : Machine, Owner {
             assert(locked && !shared && (regs[tcs]&4));
             if (current && !enables && regs[own+0x38]==0x30000)
                 assert(regs[own+0x3c]==2 && regs[own+0x54]==1);
-            if (current && !enables && regs[own+0x38]==0x50060) {
+            if (current && !integrated && !enables && regs[own+0x38]==0x50060) {
                 assert(regs[own+0x3c]==0x60100020 && regs[own+0x54]==0x60080040);
             }
+            if (regs[own+0x38]==0x50060) mm0=regs[own+0x54];
             regs[tcs+4]=4;
             for (unsigned i=0;i<3;++i) regs[own+0x40+24*i]=0x10100;
             if (regs[own+0x38]==0x400a4 && !regs[own+0x3c]) ++releases;
@@ -181,8 +187,8 @@ struct ModelBus final : Machine, Owner {
         if (a==0xac1305c) {
             assert((regs[cc+0x131bc]&1) && (regs[cc+0x131c8]&1));
             regs[a+4]=v;
-            if (current && !v && polls) {
-                assert(!streaming && !regs[ife+0x1400] && shown);
+            if (current && !v && (polls || (integrated && allocations))) {
+                assert(!streaming && !regs[ife+0x1400] && (shown || integrated));
                 regs[a+4]=mode==deny ? 2 : mode==wedged ? 1 : 0;
                 fenced=!regs[a+4];
             }
@@ -379,8 +385,28 @@ static void boardChecks()
     Grant g{};
     assert(!s.reserve(s.cookie,0,g));
     usb=1200;
+    assert(!s.reserve(s.cookie,0,g)); // no primary linear writer
+    lapis_camera_scanout_ready(true);
+    {
+        LapisDisplayWriter active;
+        assert(active && !s.reserve(s.cookie,0,g));
+    }
+    for (unsigned irq:{458u,154u,637u,638u}) for (unsigned off:{0x100u,0x200u,0x300u}) {
+        auto &reg=b.regs[0x17100000+off+4*(irq/32)];
+        reg=1u<<(irq%32);
+        assert(!s.reserve(s.cookie,0,g) && !b.opened && !b.locked);
+        reg=0;
+    }
+    b.regs[own+0x28]=0;
+    assert(!s.reserve(s.cookie,0,g) && !b.opened && !b.locked);
+    b.regs[own+0x28]=1;
+    b.fail=db;
+    assert(!s.reserve(s.cookie,0,g) && !b.opened && !b.locked);
+    b.fail=good;
     BoardServices production(b,BoardPolicy::platform());
     assert(!production.callbacks().reserve(&production,0,g) && !b.opened && !b.locked);
+    assert(!BoardPolicy::model(0,2,0x40000000,4).ready());
+    assert(!BoardPolicy::model(0,2,0x40000000,96).ready());
     auto unknown=BoardPolicy::model(0,0);
     BoardServices invalid(b,unknown);
     assert(!invalid.callbacks().reserve(&invalid,0,g));
@@ -393,7 +419,13 @@ static void boardChecks()
     b.regs[sm+0x800]=0x80200800;
     assert(!s.reserve(s.cookie,0,g) && !b.opened);
     b.regs[sm+0x800]=0;
+    b.regs[cb]=1;
+    assert(!s.reserve(s.cookie,0,g) && lapis_camera_reserved_bank()==~0u);
+    b.regs[cb]=0;
     assert(s.reserve(s.cookie,0,g) && g.bank==71 && lapis_camera_reserved_bank()==71);
+    assert(!lapis_camera_writer_enter());
+    BoardServices competitor(b,cfg);
+    assert(!competitor.callbacks().reserve(&competitor,0,g));
     assert(g.other[0]==2 && g.other[1]==1 && g.other[2]==2 && g.other[3]==0x60000001);
     const sm8550_apps_smmu_io io{&b,[](void *p,unsigned o) { return static_cast<ModelBus *>(p)->get(sm+o); },
         [](void *,unsigned,unsigned) { assert(false); }};
@@ -420,6 +452,12 @@ static void boardChecks()
     advance=true;
     edge=~0u-1;
     assert(s.present(s.cookie,8,dot,16) && s.visible(s.cookie,8) && !s.visible(s.cookie,9));
+    b.regs[0x17100100+4*(637/32)]=1u<<(637%32);
+    assert(!s.visible(s.cookie,8));
+    b.regs[0x17100100+4*(637/32)]=0;
+    lapis_camera_scanout_ready(false);
+    assert(!s.visible(s.cookie,8));
+    lapis_camera_scanout_ready(true);
     gpu=4;
     assert(!s.visible(s.cookie,8));
     gpu=3;
@@ -457,6 +495,58 @@ static void boardChecks()
     assert(owner.receiverError() && board.errors().fault);
     owner.leave();
     assert(!b.opened && b.regs[first]==0xff010203);
+    // Drive the full board callbacks, ServiceOwner, Controller and Hardware
+    // together. Probe has no PHY or bank authorization even in this model.
+    constexpr unsigned baseline=0x60004040;
+    b.regs[ife+0x9c]=0;
+    for (unsigned i=0;i<3;++i) for (unsigned step=0;step<4;++step) {
+        bool probing=step==0;
+        auto policy=BoardPolicy::model(probing ? BoardPolicy::phyDecode|BoardPolicy::bankAccess : 0,
+                                       probing ? 0 : 2,baseline);
+        assert(policy.ready(false) && policy.ready()!=probing);
+        ModelBus bus(i,step==3 ? releaseBusy : good);
+        bus.integrated=bus.held=true;
+        b.mappedReceiver=false;
+        current=&bus;
+        mode=pass;
+        BoardServices concrete(b,policy);
+        ServiceOwner lease(bus,concrete.callbacks());
+        lease.setProbe(probing);
+        Hardware hw(bus,lease);
+        Board controller(hw);
+        Sensor sensor(controller);
+        unsigned status=(i==0 ? 0xacec000 : i==1 ? 0xace4000 : 0xace6000)+0x10b0+40;
+        if (step==2) b.regs[status]=0x40;
+        auto result=probing ? sensor.probe(i) : sensor.capture(i);
+        if (probing) {
+            assert(result==Result::ok && !bus.mappedReceiver && !b.mappedReceiver);
+            assert(!bus.allocations && !bus.polls && !bus.releases);
+        } else if (step==1) {
+            assert(result==Result::ok && bus.cpu && bus.polls==1 && hw.data());
+            assert(*static_cast<const uint8_t *>(hw.data())==123);
+            hw.discard();
+        } else {
+            assert(result!=Result::ok && !hw.data());
+            if (step==2) {
+                assert(concrete.errors().unknownPhy[10]==0x40);
+                b.regs[status]=0;
+            }
+            if (step==3) assert(result==Result::cleanup);
+            if (result==Result::cleanup) {
+                assert(!lapis_camera_writer_enter());
+                bus.regs[own+0x28]=1;
+                bus.regs[ife+0x1228]=2;
+                bus.fail=good;
+                for (unsigned retry=0;retry<3 && result!=Result::ok;++retry) result=sensor.stop();
+                assert(result==Result::ok);
+            }
+        }
+        assert(!bus.allocations && !b.opened && !bus.opened && !bus.irqOn && bus.mm0==baseline);
+        LapisDisplayWriter resumed;
+        assert(resumed);
+        current=nullptr;
+    }
+    puts("Integrated three probes and three RAW10 frames, unknown PHY veto, RPMh retry and GOP release passed");
     printf("Board services: GOP readback, edge timeout/wrap, votes, bank exclusion and 15 receiver faults passed\n");
 }
 int main()

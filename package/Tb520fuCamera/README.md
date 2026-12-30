@@ -1,4 +1,4 @@
-# TB520FU 三摄控制（dev，B-170）
+# TB520FU 三摄控制（dev，B-171）
 
 开发验证内核已离线链接相机和只读 IOKit 登记服务。未在实机运行，没有开机探测、采集或应用预览。只支持 HA2437CC 上 Android 相机服务加载的这组三个模组。其他批次不要直接使用。
 
@@ -18,10 +18,10 @@
 
 ## 主机验证
 
-从工作区根运行，选择新的输出目录。第一步需要 B165/dlkm/lib/modules/camera.ko 和本地 CamX。后两步使用现有 dual 目录的 dev XNU 目标、编译记录和链接归档。
+从工作区根运行，选择新的输出目录。第一步需要 B165/dlkm/lib/modules/camera.ko 、本地 CamX、build/PixelOS-1128/vendor_boot.img 与 liblz4.so.1。后两步使用现有 dual 目录的 dev XNU 目标、编译记录和链接归档。
 
 ```bash
-out=build/tb520fu-dev/B170-check
+out=build/tb520fu-dev/B171-check
 bash work/tb520fu/tests/check_camera.sh "$out"
 python3 -B work/tb520fu/tests/build_camera_objects.py "$out"
 python3 -B work/tb520fu/tests/link_camera_kernel.py "$out"
@@ -40,7 +40,7 @@ python3 -B work/tb520fu/tests/link_camera_kernel.py "$out"
 - Hardware.cpp 复用设备仓 QcomRpmh、Iris 的 TCS2 互斥和 IRQ 更新机制，从 CMD DB 解析 mxc、mmcx、mx、MM1、MM0 及 ldoi2。共享投票由 Owner 提供聚合值和退出值。要求 ldoi2 初始空闲，CSI 使用 880 mV，1.2 V 的 ldoi3 由共享使用者维持，本驱动不关闭它。记录并逆序恢复 GCC、CAM_CC、PLL、引脚和路由改动。
 - FrameDomain.cpp 使用设备仓 Sm8550AppsSmmu 与框架 dev 的 ArmSmmu4K。独占 IFE 和 SFE 后才可使用 DT 匹配的两条流 0x800、0x820，任一冲突均拒绝。仅将单帧按 4 KiB 取整后以读写、不可执行方式映射到 IOVA 0x200000。页表另行分配。禁止直通和物理地址回退。撤销路由后等待上下文禁用及 TLB 同步成功，再回收页表和同步帧缓存。重试时不再次修改已归还的流槽。
 - XnuMachine.cpp 使用 IOKit 映射、物理连续的 IOBufferMemoryDescriptor 和 ARM64 缓存维护。要求完整 16 KiB 对齐分配，大块内存分配失败则退出。同步前后使用 DSB，交给设备前 CIVAC，排空写入后 IVAC。ArmSmmu4K 接口要求对齐的 64 位 TTBR 访问，与现有 Iris 拆分访问不同，必须先核实此机型的访问限制。
-- 主机测试使用模拟寄存器、内存、CCI 和 Owner，运行真实控制、投票、页表及路由代码。三路分别连续模拟两次单帧，包含 TLB 超时后槽位被其他使用者占用、清理重试与错误帧丢弃。编译脚本检查 26 个 arm64e 对象、内部符号、TTBR 访问指令、注册调用和缓存指令。第三步单独链接。
+- 主机测试使用模拟寄存器、内存、CCI 和 Owner，运行真实控制、投票、页表及路由代码。三路分别连续模拟两次单帧，包含 TLB 超时后槽位被其他使用者占用、清理重试与错误帧丢弃。编译脚本检查 27 个 arm64e 对象、内部符号、TTBR 访问指令、注册调用和缓存指令。第三步单独链接。
 
 ## B-168 会话所有权、隐私与停机
 
@@ -64,6 +64,15 @@ BoardCamera 用独立 XnuMachine 保持指示与诊断窗口，直至 Session �
 
 - lapis-camera.py 校验三个模组的 V5 模式字 22、25 及独立的 16 位 laneAssign 对象 2661、4926、597。前两者为 0x3210，微距为 0x0010，单通道只消费低四位。camera.ko 的 __cam_csiphy_parse_lane_info_cmd_buf 按通道累加非组合 D-PHY 使能位，分别得到 0xd5、0xd5、0x81。
 - camera.qcom.so 0x360a14..0x360a64 将计数乘以 200000000 写入命令偏移 8，camera.ko 0x1576dc 存入偏移 0x268，0x158498..0x1584a4 除以相同系数。预览 settle 采用 26、26、20。控制器和路由均拒绝旧模型值 36。tests/check_camera_phy.py 绑定输入哈希并校验关键表。0x102c..0x1054 是 IRQ 使能字，不能用作错误分类。缺少 0x10b0 起各状态字的错误语义。
-- BoardPolicy 的量产入口默认拒绝。PolicyBlockers 为 0x3f，按位表示电源独占及共享电压、MM0 聚合、接收端独占与中断、显示独占、PHY 错误分类、bank 的 64 位访问许可。仍缺系统侧动态租约提供者。只有主机测试能构造放行条件。不得用启动参数、IORegistry 属性或测试掩码放行。
+- BoardPolicy 的量产入口默认拒绝。B-170 时 PolicyBlockers 为 0x3f，按位表示电源独占及共享电压、MM0 聚合、接收端独占与中断、显示独占、PHY 错误分类、bank 的 64 位访问许可。仍缺系统侧动态租约提供者。只有主机测试能构造放行条件。不得用启动参数、IORegistry 属性或测试掩码放行。
 - ArmSmmu4KProgram.h 要求原生对齐 64 位访问。仅允许当前上下文 +0x20/+0x28，校验 TTBR0 页表根和 ASID、TTBR1 仅含 ASID，再接通流。已检查指令与故障模型。Iris 的拆分访问无法证明本机 XPU 允许原生 64 位操作，禁止探读其他 bank。
 - link_camera_kernel.py 在新目录复制并更新归档，复用 XNU 的 .LDFLAGS、link.filelist 和 linkarchives。仅验证构建打开 LAPIS_CAMERA_INVENTORY，按现有 preModLoad/postModLoad 顺序延迟构造元类，在 IOResources 下登记 TB520FUCamera，CaptureEnabled=false，无用户客户端。产物 link/kernel.camera.noctf 不含启动封装和签名，不能用于引导。IOKit 实际注册仍未验证。
+
+## B-171 运行时租约与单帧验证
+
+- BoardServices 从预留至最后一次清理持有相机互斥和 GOP 写入权。仅验证内核在 NativeLegacyDisplay 的 kickOnce 加入非阻塞写入保护，等待期间延迟至后续刷新，stop/free 撤销线性显示资格。直接扫描、应用表面和 UBWC 均拒绝。普通构建输出已和原缓存源码逐字对比。
+- 核对设备树后，在申请时检查 GICD 的 CCI、所用 PHY、CSID-lite0、IFE-lite0 中断未使能、未活动且无挂起。会话内继续检查使能与活动位，不更改中断控制器。该检查不能排除外部固件并发操作。身份探测仅检查 CCI，不申请 PHY、IFE 或 SMMU 窗口，不授权 DMA。
+- 在 RPMh 互斥下检查 CMD DB、TCS2 空闲及 GPU、Iris 和 CDC 常驻投票。LDOI3 需 CDC 已确认 1200 mV。模拟验证恢复原 MM0 值以及超时保持租约。TCS2 空闲无法证明 APSS 的 MM0 基线或 LDOI2 初始关闭。系统侧未提供两项证据，不能将模型中的数值带到设备。
+- tests/check_camera_smmu.py 只读解析固定哈希的 vendor_boot 和 arm_smmu.ko。qsmmuv500_impl 的前四项无覆盖，普通路径在 0x16bc/0x16f8、0x78b0/0x7900 使用 writeq_relaxed/readq_relaxed。只接受策略指定的单个 bank，禁止择其他 bank 重试。此证据没有给出 XNU 在目标 bank 的 XPU 授权。
+- camera.ko 的 cam_csiphy_irq 调用 cam_csiphy_common_status_reg_dump，再进行应答。11 个使能字没有给出事件分类。ReceiverReport.unknownPhy 单独保留未经解释的状态，出现任何未知位均丢弃帧。正常事件也可能被拒绝。
+- 当前 PolicyBlockers=0x33，显示和接收端改为每次申请检查。电源、MM0、PHY 语义和 bank 权限仍缺，生产策略禁止探测及采集。IOKit 仅作离线登记。主机联合测试使用模拟 MMIO、PMIC 与事件，不代表采到真实图像。

@@ -41,6 +41,7 @@ def check_tree(dtb):
     require(get(cpas, "clock-names-option", "s")[0] == "cam_icp_clk" and
             get(cpas, "clock-rates-option")[0] == 400000000, "CPAS ICP clock")
     smmu = "/soc/apps-smmu@15000000"
+    require(get(smmu, "compatible", "s") == ["qcom,qsmmu-v500"], "Apps SMMU profile")
     irq = get(smmu, "interrupts")
     require(get(smmu, "#global-interrupts") == [1] and len(irq) == 291 and
             irq[3::3] == [0]*96 and irq[5::3] == [4]*96, "SMMU IRQ layout")
@@ -56,6 +57,9 @@ def check_tree(dtb):
     require(get("/reserved-memory/aop_cmd_db_region@81c60000", "reg") ==
             [0, 0x81c60000, 0, 0x20000], "CMD DB")
     require(get("/soc/rsc@17a00000", "reg")[-2:] == [0x17a20000, 0x10000], "RPMh")
+    require(get("/soc/interrupt-controller@17100000", "reg")[:2] == [0x17100000, 0x10000], "GICD")
+    for node, spi in (("csid-lite0", 605), ("ife-lite0", 606)):
+        require(get(f"/soc/qcom,{node}@acca000", "interrupts") == [0, spi, 1], "receiver SPI")
     supplies = {}
     for index, volts, prop in ((2, 880000, "csi-vdd-0p9-supply"), (3, 1200000, "csi-vdd-1p2-supply")):
         rail = f"/soc/rsc@17a00000/drv@2/rpmh-regulator-ldoi{index}"
@@ -75,6 +79,8 @@ def check_tree(dtb):
         receiver = f"/soc/qcom,csiphy{phy}@{addr:x}"
         require(get(parent, "reg") == [base, 4096] and get(receiver, "reg") == [addr, 8192], node)
         require(get(receiver, "compatible", "s")[0] == "qcom,csiphy-v2.2.0", receiver)
+        require(get(parent, "interrupts") == [0, 426+cci, 1] and
+                get(receiver, "interrupts") == [0, (122, 477, 478)[slot], 1], "camera SPI")
         require(get(parent, "clock-rates")[0] == 37500000, parent)
         for prop, expected in supplies.items():
             require(get(receiver, prop) == expected, prop)

@@ -295,7 +295,7 @@ def generate_traits(path, abi, owned_slots, ioservice_slots):
     path.with_suffix('.c').write_text('\n'.join(source))
 
 
-def transform_display(source):
+def transform_display(source, camera=False):
     macro = 'OSDefineMetaClassAndStructors(NativeLegacyDisplay,IOMobileFramebufferLegacy)'
     if source.count(macro) != 1:
         raise SystemExit('NativeLegacyDisplay.cpp metaclass macro changed')
@@ -692,6 +692,18 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
     if source.count(read) != 3:
         raise SystemExit('GOP refresh hooks changed')
     source = 'extern "C" unsigned lapis_refresh_hz();\n' + source.replace(read, 'unsigned hz=lapis_refresh_hz();')
+    if camera:
+        start = '        startVsync();startDirect();'
+        kick = '    void kickOnce() {'
+        if source.count(start) != 1 or source.count(kick) != 1:
+            raise SystemExit('Camera scanout lease anchors changed')
+        source = '#include "Tb520fuCamera/DisplayLease.h"\n' + source
+        for stop in ('    void free() override {', '    void stop(IOService *provider) override {'):
+            if source.count(stop) != 1:
+                raise SystemExit('Camera scanout revoke anchor changed')
+            source = source.replace(stop, stop+'\n        if(primary) lapis_camera_scanout_ready(false);')
+        source = source.replace(start, start+'\n        if(primary) lapis_camera_scanout_ready(!directOn);')
+        source = source.replace(kick, kick+'\n        LapisDisplayWriter writing; if(!writing) {timedKickDeferred=true;return;}')
     return source
 
 
