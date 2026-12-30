@@ -41,6 +41,29 @@ require(struct.unpack_from("<III", data, 0x7d6f0) == (0x1028, 0x10b0, 0x1058),
         "CSIPHY v2.2.0 status/clear layout")
 require(struct.unpack_from("<II", data, 0x7d70c) == (11, 20), "IRQ and common status counts")
 text = section(ko, b".text")
+# Lane BIST status and the common IRQ status array are separate namespaces.
+require(struct.unpack_from("<5I2H", data, 0x75c50) ==
+        (0x340, 0xc0, 0x358, 0x758, 0xb58, 24, 20), "PHY lane status")
+require(struct.unpack_from("<9I", data, 0x7bef8) ==
+        (0x10, 0x10, 0x240, 0x50, 0x344, 0xc0, 0x340, 0x348, 0xc8), "PHY BIST")
+require(struct.unpack_from("<II", text, 0x7bd78) == (0x5280014b, 0x5280004c),
+        "RDI RAW10 depth and decode format")
+
+
+def fields(base, expected):
+    for off, value in expected.items():
+        require(struct.unpack_from("<I", data, base + off)[0] == value,
+                f"camera register descriptor at {base + off:#x}")
+
+
+# Lite880 RDI0 packing, format measurement, and lite88x WM0 consumption.
+fields(0x32320, {0x20: 0x510, 0xa8: 0x580, 0xac: 0x584, 0xb4: 0x588,
+                 0x15c: 1, 0x160: 15, 0x194: 3, 0x1fc: 16, 0x200: 8})
+fields(0x31f10, {0xa0: 12, 0xa4: 16, 0xac: 15, 0xb8: 31, 0xc0: 22,
+                 0xc8: 16, 0x26c: 16, 0x270: 0xffff, 0x278: 12, 0x27c: 3})
+fields(0x59598, {0x88: 0x1400, 0x8c: 0x1404, 0x90: 0x1408, 0x94: 0x140c,
+                 0x9c: 0x1414, 0xa0: 0x1418, 0xb4: 0x1430, 0xb8: 0x1434,
+                 0xcc: 0x1470, 0xe8: 0x1478})
 require(struct.unpack_from("<I", text, 0x154708)[0] == 0xb9402319 and
         struct.unpack_from("<I", text, 0x154790)[0] == 0xb9401f08,
         "CSIPHY common status read count vs clear count")

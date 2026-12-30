@@ -28,7 +28,10 @@ if len(sys.argv) != 2:
 xbl = image("xbl_config.elf", "13a43b802350a6f83745dd379458a654bee888ce35a7223c45c740622ea19558")
 aop = image("aop_devcfg.mbn", "89b2c6fb7aea4f8d312572f1e0a970916b7bcc27099ee00e78854bf7cb606568")
 cfg = image("devcfg.mbn", "1fb327f3fef7870b5c59b60cd8e9826c114747bb99091d5d068b8a5c4452b9de")
-check(b"ldoi1\0ldoi2\0ldoi3\0" in aop, "AOP resource names")
+# LOAD file 0x4000 -> VA 0x81c83000. No feedback channel inferred from adjacent strings.
+check(struct.unpack_from("<6I", aop, 0x2880) ==
+      (0x81c83281, 0, 0x81c83287, 0, 0x81c8328d, 0x81c83293), "AOP LDOI pointers")
+check(aop[0x4281:0x429c] == b"ldoi1\0ldoi2\0ldoi3\0vrm.qlnk\0", "AOP LDOI names")
 check(b"/ac/xpu\0" in cfg and b"/ac/smmu\0" in cfg, "Access-control nodes")
 # Read only the pinned IORT tree. Do not infer XPU permissions from physical
 # spans, IRQ count, names in devcfg or earlier use by a different driver.

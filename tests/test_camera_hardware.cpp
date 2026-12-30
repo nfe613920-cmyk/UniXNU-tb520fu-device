@@ -13,7 +13,7 @@ namespace {
 constexpr unsigned sm=0x15000000, cc=0xade0000, rsc=0x17a20000, tcs=rsc+0xd00;
 constexpr unsigned own=tcs+1344, cb=sm+(128+71)*4096, ife=0xaccb000;
 enum Failure { good, privacy, window, db, missingLock, busyTcs, pllTimeout, sourceTimeout,
-               noSupply, noTiming, conflict, noFrame, noIrq, failedRoute, fence, timeout, stolen, releaseBusy, badRoot, badAsid, fault };
+               noSupply, noTiming, conflict, noFrame, noIrq, failedRoute, fence, timeout, stolen, releaseBusy, badRoot, badAsid, overrun, wrongDone, layoutDrift, fault };
 
 enum Mode { attachFail, pass, shared, reject, hidden, badVote, irqFault, rxFault, deny, wedged, maskFail, lateIrq, missingDone, lost };
 Mode mode=pass;
@@ -25,20 +25,30 @@ void *context;
 
 struct ModelBus final : Machine, Owner, RailAuthority {
     bool denyRail=false, stuck=false, low=false, powered=false;
-    bool dischargeFailure=false;
+    bool dischargeFailure=false, loseOnDone=false;
+    unsigned sampleFault=0;
     unsigned generation=0, heldRail=0, samples=0;
     unsigned acquire(unsigned ppid,unsigned consumers) override {
         assert(!heldRail && !locked && ppid==0x8c2 && consumers==63);
         if (denyRail) return 0;
         return heldRail=++generation;
     }
-    bool physical(unsigned lease,bool on) override {
+    bool sample(unsigned lease,bool on,RailSample &out) override {
         assert(!locked);
         ++samples;
         if (!heldRail || lease!=heldRail) return false;
         if (!on && dischargeFailure && current && current->releases) return false;
         bool voltage=stuck || (!low && (current ? current->powered : powered));
-        return voltage==on;
+        out={heldRail,samples,0x8c2,0x3f,true,false,voltage ? RailState::regulated : RailState::discharged};
+        if (sampleFault==1 || (loseOnDone && current && current->polls && on)) out.foreignVote=true;
+        if (sampleFault==2) out.allVotersPinned=false;
+        if (sampleFault==3) --out.generation;
+        if (sampleFault==4) out.ppid=0x8c3;
+        if (sampleFault==5) out.consumers=1;
+        if (sampleFault==6) out.output=RailState::transitioning;
+        if (sampleFault==7) out.sequence=1;
+        if (sampleFault==8) out.output=RailState::fault;
+        return true;
     }
     void release(unsigned lease) override {
         assert(heldRail && lease==heldRail);
@@ -166,6 +176,8 @@ struct ModelBus final : Machine, Owner, RailAuthority {
         }
     }
     unsigned get(unsigned a) override {
+        if (regs[sm+0x24]==0x50000030 && fail==layoutDrift)
+            assert(a<sm+0x1000 || a>=sm+0x100000);
         if (a-port<4096) return queue.get(a-port);
         if (a==cb+0x7f4 && fail==timeout && fenced) return 1;
         return regs[a];
@@ -271,17 +283,21 @@ struct ModelBus final : Machine, Owner, RailAuthority {
                 }
             }
         } else frame[0]=123;
+        if (fail==overrun) frame[slot==2 ? 2400000 : 4118528]^=1;
+        regs[ife+0x1478]=fail==wrongDone ? 0x2100 : 0x2000;
+        regs[ife+0x588]=slot==2 ? (1200u<<16)+1600 : (1560u<<16)+2104;
         regs[ife+0xec]=24;
         regs[ife+0x1228]=mode==missingDone ? 0 : 2;
         if (current && mode==irqFault) handler(context);
         if (fail==releaseBusy) regs[own+0x28]=0;
+        if (fail==layoutDrift) regs[sm+0x24]=0x50000030;
         if (fail==fault) regs[cb+0x58]=2;
         if (fail==stolen) regs[sm+0xc40]=69;
     }
-    ArmSmmu4KIo registers(unsigned offset) override {
-        assert(offset==cb-sm);
+    ArmSmmu4KIo registers(unsigned offset,unsigned index) override {
+        assert(offset==cb-sm && index==71);
         return {this,0x100000,
-            [](void *c,size_t o,uint32_t *v){ *v=static_cast<ModelBus *>(c)->get(sm+o); return 0; },
+            [](void *c,size_t o,uint32_t *v){ assert(cameraBankWord(cb-sm,71,o,false)); *v=static_cast<ModelBus *>(c)->get(sm+o); return 0; },
             [](void *c,size_t o,uint64_t *v){ auto &r=static_cast<ModelBus *>(c)->regs;
                 assert(sm+o==cb+0x20 || sm+o==cb+0x28);
                 *v=r[sm+o]|(uint64_t(r[sm+o+4])<<32);
@@ -289,7 +305,7 @@ struct ModelBus final : Machine, Owner, RailAuthority {
                 if (f==badRoot && sm+o==cb+0x20 && !(r[cb]&1)) *v^=4096;
                 if (f==badAsid && sm+o==cb+0x28 && (r[cb]&1)) *v^=1ull<<48;
                 return 0; },
-            [](void *c,size_t o,uint32_t v){ static_cast<ModelBus *>(c)->put(sm+o,v); return 0; },
+            [](void *c,size_t o,uint32_t v){ assert(cameraBankWord(cb-sm,71,o,true)); static_cast<ModelBus *>(c)->put(sm+o,v); return 0; },
             [](void *c,size_t o,uint64_t v){ auto &r=static_cast<ModelBus *>(c)->regs;
                 assert(!(r[cb]&1) && (sm+o==cb+0x20 || sm+o==cb+0x28));
                 assert(v==((199ull<<48)|(sm+o==cb+0x20 ? 0x90000000ull : 0)));
@@ -433,6 +449,11 @@ static void boardChecks()
         b.regs[a+48]=0x237ff;
     }
     unsigned bank=cb-sm;
+    assert(cameraBankWord(bank,71,0x24,false) && !cameraBankWord(bank,71,0x24,true));
+    assert(cameraBankWord(bank,71,0x1000+4*71,true) && !cameraBankWord(bank,71,0x1000+4*70,true));
+    assert(cameraBankWord(bank,71,bank+0x7f4,false) && !cameraBankWord(bank,71,bank+0x7f4,true));
+    for (unsigned off:{0x20u,0x24u,0x28u,0x2cu,0x1000u,0x7f8u,1u})
+        assert(!cameraBankWord(bank,71,bank+off,false) && !cameraBankWord(bank,71,bank+off,true));
     assert(cameraTtbr(bank,bank+32) && cameraTtbr(bank,bank+40));
     assert(!cameraTtbr(0,32) && !cameraTtbr(bank,bank+36) &&
            !cameraTtbr(bank,bank+4096+32) && !cameraTtbr(0x100000,0x100020));
@@ -504,6 +525,15 @@ static void boardChecks()
         assert(!s.reserve(s.cookie,0,g) && !b.opened && !b.locked);
         reg=0;
     }
+    for (unsigned n=1;n<=8;++n) {
+        b.sampleFault=n;
+        if (n==7) {
+            unsigned l=b.acquire(0x8c2,63),last=0;
+            assert(b.physical(l,false,last) && !b.physical(l,false,last));
+            b.release(l);
+        } else assert(!s.reserve(s.cookie,0,g) && !b.heldRail && !b.opened);
+    }
+    b.sampleFault=0;
     b.denyRail=true;
     assert(!s.reserve(s.cookie,0,g) && !b.heldRail);
     b.denyRail=false;
@@ -629,7 +659,7 @@ static void boardChecks()
     // together. Probe has no PHY or bank authorization even in this model.
     constexpr unsigned baseline=0x60004040;
     b.regs[ife+0x9c]=0;
-    for (unsigned i=0;i<3;++i) for (unsigned step=0;step<6;++step) {
+    for (unsigned i=0;i<3;++i) for (unsigned step=0;step<7;++step) {
         bool probing=step==0;
         auto policy=probing ? BoardPolicy::platform() : BoardPolicy::model(b);
         if (step==1) policy.phyBenign[10]=0x40; // synthetic classification only
@@ -637,6 +667,7 @@ static void boardChecks()
         ModelBus bus(i,step==3 ? releaseBusy : good);
         b.low=step==4;
         b.dischargeFailure=step==5;
+        b.loseOnDone=step==6;
         bus.mm0=baseline;
         bus.integrated=bus.held=true;
         b.mappedReceiver=false;
@@ -681,10 +712,12 @@ static void boardChecks()
                 assert(concrete.errors().unknownPhy[10]==0x40);
                 b.regs[status]=0;
             }
+            if (step==6) assert(result==Result::cleanup && !bus.allocations && !hw.data());
             if (step==4) assert(!bus.polls && !bus.allocations);
             if (step==5) {
                 assert(b.heldRail && !bus.vrm && !bus.powered && !hw.data());
-                assert(!b.physical(b.heldRail-1,false));
+                unsigned last=0;
+                assert(!b.physical(b.heldRail-1,false,last));
                 b.dischargeFailure=false;
             }
             if (step==3 || step==5) assert(result==Result::cleanup);
@@ -692,6 +725,7 @@ static void boardChecks()
                 assert(!lapis_camera_writer_enter());
                 bus.regs[own+0x28]=1;
                 bus.regs[ife+0x1228]=2;
+                bus.regs[ife+0x1478]=0x2000;
                 bus.fail=good;
                 for (unsigned retry=0;retry<3 && result!=Result::ok;++retry) result=sensor.stop();
                 assert(result==Result::ok);
@@ -797,6 +831,16 @@ int main()
             assert(bus.releases==2 && bus.enables==2 && hw.data());
         } else {
             assert(result!=Result::ok && !hw.data());
+            if (i==layoutDrift) {
+                assert(result==Result::cleanup && bus.allocations==2 && !bus.cpu);
+                bus.regs[sm+0x24]=0x60000050;
+            }
+            if (i==wrongDone) {
+                assert(result==Result::cleanup && bus.allocations==2 && !bus.cpu && bus.irqOn);
+                assert(sensor.stop()==Result::cleanup && bus.allocations==2);
+                bus.regs[ife+0x1478]=0x2000;
+            }
+            if (i==overrun) assert(bus.cpu && !bus.allocations);
             if (i==badRoot || i==badAsid) assert(!bus.polls && !bus.cpu && !bus.regs[sm+0x840]);
             if (i==stolen || i==timeout || i==fence)
                 assert(bus.allocations==2 && bus.held && !bus.cpu);

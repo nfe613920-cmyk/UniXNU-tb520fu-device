@@ -43,7 +43,7 @@ struct Machine {
     virtual bool allocate(Memory &, unsigned bytes, unsigned bits) = 0;
     virtual void freeMemory(Memory &) = 0;
     virtual void sync(Memory &, bool forCpu) = 0;
-    virtual ArmSmmu4KIo registers(unsigned contextOffset) = 0;
+    virtual ArmSmmu4KIo registers(unsigned contextOffset,unsigned bank) = 0;
 protected:
     ~Machine() = default;
 };
@@ -56,8 +56,9 @@ class FrameDomain {
     ArmSmmu4KResult result{};
     ArmSmmu4KContextConfig context{};
     Memory tables{}, frame{};
-    unsigned cb = 0, oldActlr = 0;
+    unsigned cb = 0, oldActlr = 0, payload = 0;
     bool checkSlots = false, claimed = false, programmed = false, irq = false, exposed = false;
+    bool authorized();
     bool retire();
 public:
     FrameDomain(Machine &bus, Owner &o) : m(bus), owner(o) {}
@@ -82,6 +83,7 @@ class Hardware final : public Platform {
     struct Change { unsigned addr, mask, old; bool root; } saved[96]{};
     unsigned count = 0, boundary = 0;
     uint32_t addr[6]{}, active[5]{}, idle[5]{};
+    unsigned wmTarget=0;
     bool outstanding = false;
     bool votes = false, rail = false, waitingDischarge = false, poisoned = false;
     bool poll(unsigned a, unsigned mask, unsigned expected);

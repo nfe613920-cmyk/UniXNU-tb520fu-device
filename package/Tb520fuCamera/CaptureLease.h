@@ -2,13 +2,26 @@
 #pragma once
 
 namespace lapis_camera {
-// Kernel-owned provider. Pin all six CSIPHY consumers and foreign voters
-// until release. A sample must be fresh physical feedback for this lease,
-// independent of the APSS request. No user input or voltage assumptions.
+// The trusted provider must pin the entire voter set across sampling,
+// RPMh commands and discharge. An APSS enable read is not a physical sample.
+enum class RailState { unknown, discharged, regulated, transitioning, fault };
+struct RailSample {
+    unsigned generation, sequence, ppid, consumers;
+    bool allVotersPinned, foreignVote;
+    RailState output;
+};
 struct RailAuthority {
     virtual unsigned acquire(unsigned ppid, unsigned consumers) = 0;
-    virtual bool physical(unsigned lease, bool enabled) = 0;
+    virtual bool sample(unsigned lease, bool waitForOn, RailSample &out) = 0;
     virtual void release(unsigned lease) = 0;
+    bool physical(unsigned lease, bool enabled, unsigned &previous) {
+        RailSample s{};
+        if (!lease || !sample(lease,enabled,s) || s.generation!=lease ||
+            s.sequence<=previous || s.ppid!=0x8c2 || s.consumers!=0x3f ||
+            !s.allVotersPinned || s.foreignVote) return false;
+        previous=s.sequence;
+        return s.output==(enabled ? RailState::regulated : RailState::discharged);
+    }
 protected:
     ~RailAuthority() = default;
 };

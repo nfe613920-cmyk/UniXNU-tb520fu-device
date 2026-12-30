@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 namespace lapis_camera {
-// CSI-2 RAW10 in RDI packing bypass. Four high bytes followed by four
+// CSI-2 RAW10 packed by CSID RDI0. Four high bytes followed by four
 // 2-bit tails. Skip WM line padding and never expose page rounding.
 struct Raw10 {
     unsigned width, height;

@@ -230,18 +230,27 @@ bool Controller::receiver(const Profile &v, bool arm)
     if (f.get(0xec) || f.get(0x1228) || f.get(0x8c)) return false;
     completed = false;
     writing = true;
-    f.put(0x500, 0x802bf240); // RDI0, VC0, DT RAW10, packing bypass
-    f.put(0x510, 8);
+    // CSID-lite 880 RDI0 supports MIPI packing. Decode RAW10 (2), not
+    // payload-only (15). Count lines and pixels before accepting WM done.
+    constexpr unsigned cfg0=(1u<<31)|(0x2bu<<16)|(2u<<12)|(2u<<8)|(1u<<6);
+    constexpr unsigned cfg1=(1u<<15)|(1u<<3);
+    expectedFrame=(format.height<<16)|format.width;
+    wmAddress=uint32_t(b.iova>>8);
+    f.put(0x500, cfg0);
+    f.put(0x510, cfg1);
     f.put(0x514, 9);
+    f.put(0x584, expectedFrame);
     f.put(0x580, 3);
     f.put(0x504, 1);
-    f.put(0x1404, uint32_t(b.iova >> 8));
+    f.put(0x1404, wmAddress);
     f.put(0x1470, 0);
     f.put(0x1408, bytes >> 8);
     f.put(0x140c, (v.height()<<16) | (stride/16));
     f.put(0x1410, 0);
     f.put(0x1414, stride);
-    f.put(0x1418, 0);
+    f.put(0x1418, 0); // no second pack at WM
+    f.put(0x1430, 0);
+    f.put(0x1434, 1);
     f.put(0x1460, 0);
     f.put(0x1400, 1);
     constexpr unsigned masks[] = {0x80,0x90,0xa0,0xf0};
@@ -266,10 +275,16 @@ Result Controller::waitFrame()
         }
         if (!sof && ((rdi & 8) || (bus & 2))) return Result::fault;
         eof |= (rdi & 8) != 0;
-        done |= (bus & 2) != 0;
+        // VFE-lite 88x returns the consumed image base in ADDR_STATUS_0.
+        // Read before W1C. A completion for a different target is invalid.
+        if (bus & 2) {
+            if (done || f.get(0x1478)!=wmAddress) return Result::fault;
+            done=true;
+        }
         if (rdi) { f.put(0xf4, rdi); f.put(0x14, 1); }
         if (bus) { f.put(0x1220, bus); f.put(0x1230, 1); }
         if (sof && eof && done) {
+            if (f.get(0x588)!=expectedFrame) return Result::fault;
             completed = true;
             return Result::ok;
         }

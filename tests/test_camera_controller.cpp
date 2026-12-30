@@ -8,7 +8,7 @@ using namespace lapis_camera;
 
 enum Failure { none, busy, powered, gdsc, fabricOff, qch, cciReset, noPmic, rootStuck,
                gateOff, noRoute, noMap, shortMap, unaligned, wrap, noTiming, wrongTiming, lanes,
-               csidReset, stale, noSof, noEof, noDone, overflow, iommu, lateError, drainFail, releaseFail };
+               csidReset, stale, noSof, noEof, noDone, overflow, iommu, wrongTarget, wrongWidth, wrongHeight, lateError, drainFail, releaseFail };
 
 struct Sim final : Platform {
     static constexpr unsigned titan = 0xadf32bc, f = 0xaccb000, q = 0xac1305c;
@@ -125,7 +125,10 @@ struct Sim final : Platform {
             dma = v;
             if (!dma && fail==lateError) regs[f+0x1264]=1;
             if (dma) {
-                assert(mapped && regs[f+0x1404]==0x12345678 && regs[f+0x500]==0x802bf240);
+                assert(mapped && regs[f+0x1404]==0x12345678 && regs[f+0x500]==0x802b2240);
+                assert(regs[f+0x510]==0x8008 && regs[f+0x580]==3);
+                assert(regs[f+0x584]==(slot==2 ? (1200u<<16)+1600 : (1560u<<16)+2104));
+                assert(!regs[f+0x1418] && !regs[f+0x1430] && regs[f+0x1434]==1);
                 assert(regs[f+0x1408]*256+1==raw.size() && regs[phy+0x1000]==2);
                 unsigned expected=slot==2 ? 20 : 26;
                 assert(regs[phy+0xe08]==expected && regs[phy+8]==expected);
@@ -147,6 +150,10 @@ struct Sim final : Platform {
             for (unsigned x=0; x<(slot==2 ? 2000 : 2630); ++x)
                 raw.at(y*stride+x)=uint8_t(x+y);
         if (fail!=noEof) regs[f+0xec]=8;
+        regs[f+0x1478]=fail==wrongTarget ? 0x12345679 : 0x12345678;
+        regs[f+0x588]=(h<<16)|(slot==2 ? 1600 : 2104);
+        if (fail==wrongWidth) regs[f+0x588]--;
+        if (fail==wrongHeight) regs[f+0x588]+=1<<16;
         if (fail!=noDone) regs[f+0x1228]=2;
     }
 };

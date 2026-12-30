@@ -9,10 +9,26 @@ inline bool cameraTtbr(unsigned context, size_t off)
     return context && !(context & 4095) && context<=SM8550_APPS_SMMU_SIZE-4096 &&
            (off==context+0x20 || off==context+0x28);
 }
+// ArmSmmu4KProgram uses these words only. A full controller mapping does
+// not authorize 32-bit TTBR halves, adjacent banks, or writes to ID registers.
+inline bool cameraBankWord(unsigned context,unsigned bank,size_t off,bool write)
+{
+    if (!context || (context&4095) || context>SM8550_APPS_SMMU_SIZE-4096 ||
+        bank<5 || bank>=96 || off>=SM8550_APPS_SMMU_SIZE || (off&3)) return false;
+    if (off==0x20 || off==0x24 || off==0x28) return !write;
+    if (off==0x1000+4*bank || off==0x1800+4*bank) return true;
+    if (off<context || off-context>=4096) return false;
+    switch (off-context) {
+    case 0: case 0x10: case 0x30: case 0x38: case 0x3c: case 0x58: return true;
+    case 0x610: case 0x7f0: return write;
+    case 0x7f4: return !write;
+    default: return false;
+    }
+}
 class XnuMachine final : public Machine {
     struct Window { unsigned base, bytes; volatile uint8_t *ptr; IOMemoryMap *map; };
     Window windows[14]{};
-    unsigned count=0, contextOffset=0;
+    unsigned count=0, contextOffset=0, bankIndex=~0u;
     uint8_t *db=nullptr;
     void *locks[2]{};
     volatile uint8_t *at(unsigned a, unsigned n);
@@ -28,7 +44,7 @@ class XnuMachine final : public Machine {
     bool allocate(Memory &, unsigned bytes, unsigned bits) final;
     void freeMemory(Memory &) final;
     void sync(Memory &, bool forCpu) final;
-    ArmSmmu4KIo registers(unsigned) final;
+    ArmSmmu4KIo registers(unsigned,unsigned) final;
 public:
     XnuMachine() = default;
     XnuMachine(const XnuMachine &)=delete;

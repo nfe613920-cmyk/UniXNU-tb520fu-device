@@ -32,6 +32,7 @@ bool XnuMachine::open(unsigned a, unsigned n)
 void XnuMachine::close()
 {
     contextOffset=0;
+    bankIndex=~0u;
     if (db) { IOFreeData(db,dbBytes); db=nullptr; }
     while (count) windows[--count].map->release();
 }
@@ -141,14 +142,16 @@ void XnuMachine::sync(Memory &mem, bool forCpu)
     barrier();
 }
 
-ArmSmmu4KIo XnuMachine::registers(unsigned context)
+ArmSmmu4KIo XnuMachine::registers(unsigned context,unsigned bank)
 {
+    bankIndex=bank;
     contextOffset=context;
     constexpr unsigned base=SM8550_APPS_SMMU_BASE, size=SM8550_APPS_SMMU_SIZE;
     return {this,size,
         [](void *c,size_t off,uint32_t *v) {
-            if (off>size-4 || (off&3)) return 1;
-            *v=static_cast<XnuMachine *>(c)->get(base+unsigned(off));
+            auto *self=static_cast<XnuMachine *>(c);
+            if (!cameraBankWord(self->contextOffset,self->bankIndex,off,false)) return 1;
+            *v=self->get(base+unsigned(off));
             return 0;
         },
         [](void *c,size_t off,uint64_t *v) {
@@ -160,8 +163,9 @@ ArmSmmu4KIo XnuMachine::registers(unsigned context)
             return 0;
         },
         [](void *c,size_t off,uint32_t v) {
-            if (off>size-4 || (off&3)) return 1;
-            static_cast<XnuMachine *>(c)->put(base+unsigned(off),v);
+            auto *self=static_cast<XnuMachine *>(c);
+            if (!cameraBankWord(self->contextOffset,self->bankIndex,off,true)) return 1;
+            self->put(base+unsigned(off),v);
             return 0;
         },
         [](void *c,size_t off,uint64_t v) {

@@ -124,8 +124,9 @@ bool BoardServices::acquire(unsigned index,Grant &g)
            true,false,true,true,false,true,mm.address,0,0};
         return true;
     }
+    unsigned sampleSequence=0;
     railLease=policy.ldo.authority->acquire(0x8c2,0x3f);
-    if (!railLease || !policy.ldo.authority->physical(railLease,false)) return false;
+    if (!railLease || !policy.ldo.authority->physical(railLease,false,sampleSequence)) return false;
     if (!m.open(ife,0x2800) || !m.open(phy(index),8192) ||
         !m.open(SM8550_APPS_SMMU_BASE,SM8550_APPS_SMMU_SIZE) || !m.lock(Shared::smmu)) return false;
     BankWindow window(m,policy.acl.id1,policy.bank);
@@ -144,7 +145,7 @@ bool BoardServices::acquire(unsigned index,Grant &g)
     if (!ok) return false;
     g={{arc&255,(arc>>8)&255,mx-1,0x60000001},d.bank,
        policy.settle(index),policy.lanes(index),true,true,true,true,true,false,
-       mm.address,ldo.address,policy.acl.id1,policy.ldo.authority,railLease};
+       mm.address,ldo.address,policy.acl.id1,policy.ldo.authority,railLease,sampleSequence};
     return true;
 }
 

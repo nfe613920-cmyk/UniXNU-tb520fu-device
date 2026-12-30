@@ -28,17 +28,23 @@ bool FrameDomain::attach(unsigned bytes, Buffer &b)
         ArmSmmu4KRange range{iova,frame.pa,length,ArmSmmu4KRead|ArmSmmu4KWrite,1,3};
         if (ArmSmmu4KBuild(&config,&range,1,static_cast<uint64_t *>(tables.va),4,&result)
             || result.leaf_pages != length/4096) break;
+        // The WM is allowed its full 256-byte increment, but no part of
+        // the remaining mapped page. Seed the tail before cache clean.
+        if (frame.bytes<length) break;
+        payload=bytes;
+        for (unsigned i=payload;i<length;++i)
+            static_cast<uint8_t *>(frame.va)[i]=uint8_t(i^0xa5);
         m.sync(frame,false);
         m.sync(tables,false);
         context = {&config,nullptr,&result,nullptr,d.id0,d.id2,d.asid,0,0,1,0};
         cb = (d.pages+d.bank)*4096;
-        if (!owner.bankIrq(d.bank,true)) break;
+        if (!authorized() || !owner.bankIrq(d.bank,true)) break;
         irq = claimed = true;
         oldActlr = rd(&m,cb+4);
         wr(&m,cb+4,oldActlr|1); // lapis qcom,actlr <0x800 0x20 1>
         if (rd(&m,cb+4)!=(oldActlr|1)) break;
         ArmSmmu4KProgramResult r{};
-        auto kit = m.registers(cb);
+        auto kit = m.registers(cb,d.bank);
         auto status = ArmSmmu4KProgramDisabledContext(&kit,d.bank,&context,budget,&r);
         programmed = r.must_retain_tables || r.enabled;
         if (status || !r.enabled || !r.readback_valid || r.context_offset!=cb ||
@@ -55,9 +61,15 @@ bool FrameDomain::attach(unsigned bytes, Buffer &b)
     return ok;
 }
 
+bool FrameDomain::authorized()
+{
+    return owner.grantedBank()==d.bank && owner.geometry(d.id1) &&
+           rd(&m,0x24)==d.id1 && cb==(d.pages+d.bank)*4096;
+}
+
 bool FrameDomain::fault()
 {
-    return !d.routed || (rd(&m,cb+0x58)&0xc00001feu);
+    return !d.routed || !authorized() || (rd(&m,cb+0x58)&0xc00001feu);
 }
 
 // Caller holds the global Apps lock. Never release tables on a failed
@@ -65,6 +77,7 @@ bool FrameDomain::fault()
 bool FrameDomain::retire()
 {
     if (claimed) {
+        if (!authorized()) return false;
         if (d.routed) {
             for (unsigned i=0; i<d.count; ++i) {
                 unsigned off = 4*d.slots[i];
@@ -84,7 +97,7 @@ bool FrameDomain::retire()
             checkSlots = false;
         }
         if (programmed) {
-            auto kit = m.registers(cb);
+            auto kit = m.registers(cb,d.bank);
             ArmSmmu4KProgramResult r{};
             if (ArmSmmu4KDisableOwnedContext(&kit,d.bank,&context,budget,&r) ||
                 !r.disabled_verified || !r.tlb_synchronized || r.must_retain_tables) return false;
@@ -121,6 +134,8 @@ bool FrameDomain::detach()
     if (!frame.va) return true;
     bad |= owner.receiverError();
     m.sync(frame,true);
+    for (unsigned i=payload;i<((payload+4095)&~4095u);++i)
+        if (static_cast<uint8_t *>(frame.va)[i]!=uint8_t(i^0xa5)) { bad=true; break; }
     exposed = !bad;
     if (bad) discard();
     return !bad;

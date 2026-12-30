@@ -1,4 +1,4 @@
-# TB520FU 三摄控制（dev，B-174）
+# TB520FU 三摄控制（dev，B-175）
 
 开发验证内核已离线链接相机和只读 IOKit 登记服务。未在实机运行，没有开机探测、采集或应用预览。只支持 HA2437CC 上 Android 相机服务加载的这组三个模组。其他批次不要直接使用。
 
@@ -21,7 +21,7 @@
 从工作区根运行，选择新的输出目录。第一步需要 B165/dlkm/lib/modules/camera.ko 、本地 CamX、build/PixelOS-1128/vendor_boot.img 与 liblz4.so.1。后两步使用现有 dual 目录的 dev XNU 目标、编译记录和链接归档。
 
 ```bash
-out=build/tb520fu-dev/B174-check
+out=build/tb520fu-dev/B175-check
 bash work/tb520fu/tests/check_camera.sh "$out"
 python3 -B work/tb520fu/tests/build_camera_objects.py "$out"
 python3 -B work/tb520fu/tests/link_camera_kernel.py "$out"
@@ -102,3 +102,12 @@ BoardCamera 用独立 XnuMachine 保持指示与诊断窗口，直至 Session �
 - tests/check_camera_phy.py 解析固定 camera.ko 的 .rela.rodata 及描述符表。CSID-lite 880 RX 位 14 为 ECC 警告，15 至 18 为各 lane FIFO 溢出，19 为 CRC 错误，20 为 ECC 错误。核对 27 个 RX、30 个路径描述符，保留未知位并拒帧。CSIPHY v2.2.0 的通用转储读 20 字，只对前 11 字执行清除。驱动仅跟踪前 11 字，将已知错误、已知正常和未知事件分别记录。没有从 CSID、测试模式或使能表推断 PHY 错误位。
 - BankWindow.h 限制两次选取 bank 时的读地址和 ID1。即使全局预留钩子不可用也不读取其他 bank。可从根目录运行 `python3 -B work/tb520fu/tests/check_camera_firmware.py /mnt/e/TB520_ZUXOS_1.5.10.186_Tool/image`，核验 B-161 对应的三个固件哈希。XBL 配置偏移 0x13b30 的 IORT 给出基址 0x15000000、Span 0x80000，96 个上下文中断与 live.dtb 一致。模拟 bank 71 的 INTID 为 433。devcfg 节点名称和 IORT 均不能授权上下文页及两组 TTBR 读写。未读取真机寄存器。
 - capture 成功后、close 前，串行调用 readRow(row, dst, pixels) 读取一行 10 位样本，dst 为独立 uint16_t 缓冲区。按 [Linux packed RAW10 格式](https://kernel.org/doc/html/v4.10/media/uapi/v4l/pixfmt-srggb10p.html) 解包，暂按 RDI 透传假设，不推断 Bayer 色序。主摄与前摄 2104×1560、行跨度 2640，微距 1600×1200、行跨度 2000。三路模拟图共校验 8484480 个像素，另测低位顺序、行尾填充、短缓冲及释放后拒绝读取。真实 WM 格式和图像质量仍需实测。
+
+## B-175　RAW10 打包与帧交付条件（离线）
+
+B-174 的透传假设已由本节替代。对照同 SoC 的 [RDI 格式选择](https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8650/blob/oneplus/sm8650_v_15.0.0_oneplus12/vendor/qcom/opensource/camera-kernel/drivers/cam_isp/isp_hw_mgr/isp_hw/ife_csid_hw/cam_ife_csid_common.c#L197-L275)、[lite880 RDI0 描述符](https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8650/blob/oneplus/sm8650_v_15.0.0_oneplus12/vendor/qcom/opensource/camera-kernel/drivers/cam_isp/isp_hw_mgr/isp_hw/ife_csid_hw/cam_ife_csid_lite880.h#L706-L759) 和本机 PixelOS camera.ko，切换到 RAW10 解码 2、MIPI 打包位 15，WM 不重复打包。启用行数和像素数测量，对比 0x584 与 0x588 对应的期望及实际尺寸。参考 [WM 地址回执](https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8650/blob/oneplus/sm8650_v_15.0.0_oneplus12/vendor/qcom/opensource/camera-kernel/drivers/cam_isp/cam_isp_context.c#L2234-L2243)，完成时 0x1478 须匹配目标 IOVA 右移 8 位。其他地址不能排空 DMA。缓存同步后校验 256 字节对齐载荷至映射页末的哨兵。此检查只覆盖尾部越界，不能证明帧内每个字节已更新。
+
+- 电源采样核验租约代次、递增序号、PPID、六路消费者、投票锁定、外部投票和物理输出。DMA 完成时失去独占则隔离写入、丢帧并进入清理。AOP 表 0x2880 中 ldoi2 指针后的值为零，相邻的 vrm.qlnk 字符串无法证明存在物理反馈或独占接口。仅模拟器提供采样。
+- [v2.2.0 PHY 自测表](https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8650/blob/oneplus/sm8650_v_15.0.0_oneplus12/vendor/qcom/opensource/camera-kernel/drivers/cam_sensor_module/cam_csiphy/include/cam_csiphy_2_2_0_hwreg.h#L2158-L2197) 的 0x10 掩码与普通采集 0x10b0 起的状态字分属不同寄存器。固定模块数据区 0x75c50 和 0x7bef8 已加入测试。通用中断中未知位仍拒帧。
+- ArmSmmu4K 回调限制 32 位寄存器地址及方向，TTBR 只接受指定上下文原生 64 位访问。配置、故障检查和撤销前复核 ID1 与 bank，布局漂移保留已占用的映射。软件地址检查无法授予 XPU 权限。模拟 bank 71 不作为生产凭据。
+- ProbeBlockers=0，PolicyBlockers=0x31，仍为 offline。未采集真实图像。验证脚本和固件核对命令见上文。

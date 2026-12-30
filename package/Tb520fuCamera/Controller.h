@@ -53,7 +53,7 @@ class Controller : public Io {
         void waitUs(unsigned us) { hw.waitUs(us); }
     } port;
     Cci<Port> cci{port};
-    unsigned savedTitan = 0;
+    unsigned savedTitan = 0, wmAddress = 0, expectedFrame = 0;
     bool domain = false, pmic = false, handshake = false;
     bool mapped = false, phyOn = false, writing = false, completed = false;
     bool poll(unsigned addr, unsigned mask, unsigned target);
