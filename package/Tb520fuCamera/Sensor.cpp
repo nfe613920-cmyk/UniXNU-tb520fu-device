@@ -46,6 +46,7 @@ Result Sensor::powerAndIdentify(unsigned slot)
     if (slot >= sizeof(profiles)/sizeof(*profiles)) return Result::invalid;
     if (p || !io.acquire(*profiles[slot])) return Result::busy;
     p = profiles[slot];
+    if (!io.prepare()) return unwind(Result::power);
     for (auto s : p->up) {
         touched |= 1u << s.kind; // a timed-out write may already have landed
         if (!power(s, true)) return unwind(Result::power);
@@ -73,6 +74,13 @@ Result Sensor::start(unsigned slot)
     return Result::ok;
 }
 
+Result Sensor::capture(unsigned slot)
+{
+    Result r = start(slot);
+    if (r != Result::ok) return r;
+    return unwind(io.waitFrame());
+}
+
 Result Sensor::unwind(Result status)
 {
     if (!p) return status;
@@ -87,9 +95,8 @@ Result Sensor::unwind(Result status)
         else ok = false;
         io.delayUs(s.ms * 1000u);
     }
-    if (armed || touched) return Result::cleanup; // retain lease, allow explicit stop retry
+    if (armed || touched || !io.release()) return Result::cleanup; // retain lease, allow explicit stop retry
     p = nullptr;
-    io.release();
     return ok ? status : Result::cleanup;
 }
 }

@@ -19,9 +19,12 @@ struct Fake final : Io {
         assert(p->lanes() == (p->slot == 2 ? 1 : 4));
         return true;
     }
-    void release() override {
+    bool prepare() override { return held; }
+    Result waitFrame() override { return Result::ok; }
+    bool release() override {
         assert(held && !enabled && !active && !rails && !high && !armed);
         held = false;
+        return true;
     }
     bool ldo(unsigned i, bool on) override {
         assert(held && i >= 1 && i <= 7);

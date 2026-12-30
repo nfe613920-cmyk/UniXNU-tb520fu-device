@@ -22,14 +22,17 @@ struct Profile {
     unsigned lanes() const { return slot == 2 ? 1 : 4; }
 };
 
-enum class Result { ok, invalid, busy, power, read, identity, configure, receiver, stream, cleanup };
+enum class Result { ok, invalid, busy, power, read, identity, configure, receiver, stream, timeout, fault, cleanup };
 
 // Caller serializes operations. acquire() must also exclude other clients of the
-// camera power domain, provide the privacy indicator and verify the PMIC.
+// camera power domain and provide the privacy indicator. prepare() verifies
+// the PMIC under this lease. Even failed preparation requires release().
 // The board's ldo() backend must lock lapis_qup::lock() across each SE6 RMW.
 struct Io {
     virtual bool acquire(const Profile &) = 0;
-    virtual void release() = 0;
+    virtual bool prepare() = 0;
+    virtual bool release() = 0;
+    virtual Result waitFrame() = 0;
     virtual bool ldo(unsigned index, bool on) = 0;
     virtual bool clock(unsigned mclk, unsigned hz) = 0;
     virtual bool reset(unsigned pin, bool high) = 0;
@@ -60,6 +63,7 @@ public:
     // Powers the selected module, reads IDs only, then powers it down.
     Result probe(unsigned slot);
     Result start(unsigned slot);
+    Result capture(unsigned slot);
     Result stop() { return unwind(Result::ok); }
 };
 }

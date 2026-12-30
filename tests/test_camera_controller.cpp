@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+#include "../package/Tb520fuCamera/Controller.h"
+#include "CameraCciModel.h"
+#include <cstdio>
+#include <map>
+#include <vector>
+using namespace lapis_camera;
+
+enum Failure { none, busy, powered, gdsc, fabricOff, qch, cciReset, noPmic, rootStuck,
+               gateOff, noRoute, noMap, shortMap, unaligned, wrap, noTiming, lanes,
+               csidReset, stale, noSof, noEof, noDone, overflow, iommu, lateError, drainFail, releaseFail };
+
+struct Sim final : Platform {
+    static constexpr unsigned titan = 0xadf32bc, f = 0xaccb000, q = 0xac1305c;
+    unsigned slot, cci, root, phy, ticks = 0, edges = 0, rails = 0;
+    Failure fail;
+    bool held = false, poweredUp = false, high = false, mux = false;
+    bool mapped = false, streaming = false, dma = false;
+    std::map<unsigned,unsigned> regs;
+    std::vector<unsigned char> raw;
+    Model queue;
+    Sim(unsigned s, Failure fault) : slot(s), cci(s==1 ? 0xac16000 : 0xac15000),
+        root(s==0 ? 0xadf5000 : s==1 ? 0xadf5054 : 0xadf501c),
+        phy(s==0 ? 0xacec000 : s==1 ? 0xace4000 : 0xace6000), fail(fault) {
+        regs[titan] = fail==powered ? 0x80000000 : 1;
+    }
+    bool claim(const Profile &p) override {
+        assert(!held && p.slot==slot);
+        held = fail!=busy;
+        return held;
+    }
+    bool relinquish() override {
+        assert(fail==powered || regs[titan]==1);
+        assert(held && !mapped && !mux && !rails && !poweredUp && !high && !dma);
+        if (fail==releaseFail) return false;
+        held = false;
+        return true;
+    }
+    bool output(unsigned pin, bool on) override {
+        if (pin==5) poweredUp = on;
+        else {
+            assert(pin==(slot==0 ? 7 : slot==1 ? 109 : 15));
+            if (on) { assert(rails && poweredUp); ++edges; }
+            high = on;
+        }
+        return true;
+    }
+    bool muxMclk(unsigned pin, bool on) override {
+        assert(pin==(slot==0 ? 100 : slot==1 ? 103 : 101));
+        if (on) assert(high && regs[root+4]==1);
+        mux = on;
+        return true;
+    }
+    bool fabric(unsigned n, unsigned hz) override {
+        assert(n==(slot==1) && hz==37500000 && (regs[titan]>>31));
+        return fail!=fabricOff;
+    }
+    bool cciPins(unsigned sda, unsigned scl) override {
+        assert(sda==(slot==0 ? 113 : slot==1 ? 117 : 115) && scl==sda+1);
+        return true;
+    }
+    bool route(unsigned n, unsigned clk) override {
+        assert(phy==0xace4000+8192*n && root==0xadf5000+28*clk);
+        return fail!=noRoute;
+    }
+    bool mapFrame(unsigned stride, unsigned height, unsigned bytes, Buffer &b) override {
+        assert(!mapped && !streaming);
+        assert(stride==(slot==2 ? 2000 : 2640) && height==(slot==2 ? 1200 : 1560));
+        assert(bytes==(slot==2 ? 2400000 : 4118528));
+        if (fail==noMap) return false;
+        mapped = true;
+        raw.assign(bytes+1, 0xaa);
+        b = {0x1234567800ull, bytes, uint8_t(slot==2 ? 0x81 : 0xd5), 36};
+        if (fail==shortMap) --b.capacity;
+        if (fail==unaligned) ++b.iova;
+        if (fail==wrap) b.iova = ~255ull;
+        if (fail==noTiming) b.settle = 0;
+        if (fail==lanes) b.laneMask = 0;
+        return true;
+    }
+    bool faulted() override { return ticks && fail==iommu; }
+    bool drain() override {
+        assert(mapped && !dma && !streaming && !regs[phy+0x1014]);
+        if (fail==drainFail) return false;
+        mapped = false;
+        return true;
+    }
+    unsigned read32(unsigned a) override {
+        assert(held && !(a&3));
+        if (a-cci<4096) return queue.get(a-cci);
+        return regs[a];
+    }
+    void write32(unsigned a, unsigned v) override {
+        assert(held && !(a&3));
+        if (a-cci<4096) {
+            queue.put(a-cci,v);
+            if (a==cci+4 && fail!=cciReset) queue.cells[0xc0c/4]=1<<24;
+            if (a!=cci+8) return;
+            assert(mux && high && (regs[root+24]&1));
+            unsigned sid=(queue.words[1]>>4)&127;
+            if (v==2 || v==8) {
+                queue.cells[(slot==2 ? 0x218 : 0x118)/4] = sid==0x50 ? 0xb00 :
+                    slot==0 ? 0xa01300 : slot==1 ? 0xa21300 : 0x52eb00;
+            } else if ((queue.words[2]&0xffffff)==0x139) {
+                streaming = (queue.words[2]>>24)==1;
+                if (streaming) assert(dma && mapped);
+            }
+            return;
+        }
+        assert(a==titan || a==q || a-root<=24 || a-phy<8192 || a-f<0x2800);
+        regs[a]=v;
+        if (a==titan) regs[a]=(v&0xfff) | ((v&1 || fail==gdsc) ? 0 : 0x80000000);
+        if (a==q && fail!=qch) regs[q+4]=v;
+        if (a==root && fail!=rootStuck) regs[a]&=~1u;
+        if (a==root+24 && fail==gateOff) regs[a]|=0x80000000;
+        if (a==f+0x10 && fail!=csidReset) regs[f+0x7c]=1;
+        if (a==f+0x84) regs[f+0x7c]&=~v;
+        if (a==f+0xf4) regs[f+0xec]&=~v;
+        if (a==f+0x1220) regs[f+0x1228]=fail==stale ? 2 : regs[f+0x1228]&~v;
+        if (a==f+0x1400) {
+            dma = v;
+            if (!dma && fail==lateError) regs[f+0x1264]=1;
+            if (dma) {
+                assert(mapped && regs[f+0x1404]==0x12345678 && regs[f+0x500]==0x802bf240);
+                assert(regs[f+0x1408]*256+1==raw.size() && regs[phy+0x1000]==2);
+                assert(regs[phy+0xe08]==36 && regs[phy+8]==36);
+                assert(regs[phy+0xc08]==(slot==2 ? 0 : 36));
+            }
+        }
+    }
+    void waitUs(unsigned us) override {
+        if (!streaming || us!=1000) return;
+        assert(dma && mapped && ++ticks<=500);
+        assert(regs[f+0x200]==(slot==0 ? 0x532103 : slot==1 ? 0x132103 : 0x200000));
+        if (ticks==1 && fail!=noSof) regs[f+0xec]=16;
+        if (ticks!=2) return;
+        if (fail==overflow) regs[f+0x1268]=1;
+        unsigned stride=regs[f+0x1414], h=regs[f+0x140c]>>16;
+        for (unsigned y=0; y<h; ++y)
+            for (unsigned x=0; x<(slot==2 ? 2000 : 2630); ++x)
+                raw.at(y*stride+x)=uint8_t(x+y);
+        if (fail!=noEof) regs[f+0xec]=8;
+        if (fail!=noDone) regs[f+0x1228]=2;
+    }
+};
+
+struct TestBoard final : Controller {
+    Sim &sim;
+    explicit TestBoard(Sim &s) : Controller(s), sim(s) {}
+    bool identifyPmic() override { return sim.poweredUp && sim.fail!=noPmic; }
+    bool ldo(unsigned i, bool on) override {
+        if (on) sim.rails |= 1u<<i;
+        else sim.rails &= ~(1u<<i);
+        return true;
+    }
+};
+
+int main()
+{
+    for (unsigned s=0; s<3; ++s) {
+        Sim id(s,none);
+        TestBoard probe(id);
+        assert(Sensor(probe).probe(s)==Result::ok && id.raw.empty() && !id.held);
+        for (int i=none; i<=releaseFail; ++i) {
+            Sim sim(s,Failure(i));
+            TestBoard board(sim);
+            Sensor sensor(board);
+            Result r=sensor.capture(s);
+            if (i==none) {
+                assert(r==Result::ok && sim.edges==(s==2 ? 2u : 1u));
+                unsigned last=s==2 ? 2399999 : 1559*2640+2629;
+                assert(sim.raw[last]==uint8_t(s==2 ? 1199+1999 : 1559+2629));
+                assert(sim.raw.back()==0xaa && (s==2 || sim.raw[last+1]==0xaa));
+            } else if (i>=lateError) {
+                assert(r==Result::cleanup && sim.held && sim.mapped==(i==drainFail));
+                assert(sensor.capture(s)==Result::busy);
+                sim.fail=none;
+                assert(sensor.stop()==Result::ok);
+            } else if (i==noEof || i==noDone) assert(r==Result::timeout && sim.ticks==500);
+            else if (i>=noSof) assert(r==Result::fault);
+            else if (i>=noRoute) assert(r==Result::receiver && !sim.ticks);
+            else assert(r==(i==busy ? Result::busy : Result::power));
+            assert(!sim.held && !sim.dma && !sim.streaming && !sim.mapped);
+        }
+    }
+    printf("3 simulated RAW10 captures, 3 probes, %d controller failures passed\n",3*releaseFail);
+}

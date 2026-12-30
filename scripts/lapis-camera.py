@@ -29,6 +29,12 @@ def check_tree(dtb):
         s = subprocess.check_output(["fdtget", "-t", kind, dtb, node, prop], text=True)
         return s.split() if kind == "s" else list(map(int, s.split()))
 
+    for device, address, length in (("clock-controller@ade0000", 0xade0000, 0x20000),
+                                    ("qcom,cam-cpas@ac13000", 0xac13000, 0x1000),
+                                    ("qcom,ife-lite0@acca000", 0xaccb000, 0x2800)):
+        path = "/soc/" + device
+        require(get(path, "reg")[:2] == [address, length], path)
+    require(get("/soc/qcom,ife-lite0@acca000", "status", "s") == ["ok"], "IFE-lite0")
     pmic = "/soc/qcom,qupv3_1_geni_se@ac0000/i2c@a98000/wl2868c@2F"
     enable = get(pmic, "en-gpio")
     require(enable[1:] == [5, 0] and get(pmic, "reg") == [0x2f]
@@ -40,6 +46,8 @@ def check_tree(dtb):
         addr = 0xace4000 + 0x2000 * phy
         receiver = f"/soc/qcom,csiphy{phy}@{addr:x}"
         require(get(parent, "reg") == [base, 4096] and get(receiver, "reg") == [addr, 8192], node)
+        require(get(receiver, "compatible", "s")[0] == "qcom,csiphy-v2.2.0", receiver)
+        require(get(parent, "clock-rates")[0] == 37500000, parent)
         timing = parent + "/qcom,i2c_fast_mode"
         for prop, value in {"cci-clk-src": 37500000, "hw-tsp": 3, "hw-trdhld": 6,
                             "hw-tbuf": 62, "hw-thd-sta": 35, "hw-thd-dat": 22,

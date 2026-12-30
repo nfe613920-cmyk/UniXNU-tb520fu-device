@@ -17,7 +17,7 @@ record = tree / "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/I
 cpp = json.loads(record.read_text().strip().rstrip(","))
 includes = [out, dev / "package", tree / "build/storage-abi/include",
             tree / ".cache/xnu-work/osfmk", tree / ".cache/xnu-work/libkern"]
-for name in ("Sensor", "BoardIo"):
+for name in ("Sensor", "Controller", "BoardIo"):
     source = dev / "package/Tb520fuCamera" / (name + ".cpp")
     obj = out / (name + ".o")
     cmd = helper["compile_command"](cpp, source, obj, includes,

@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SM8650 sequences adapted from UniXNU-tb710fu@4c507c1 Tb710fuCamera.cpp.
+// Apertures and board routes: lapis live.dtb. No physical-address DMA.
+#include "Controller.h"
+
+namespace lapis_camera {
+namespace {
+constexpr unsigned cam = 0xade0000, titan = cam + 0x132bc, cpas = 0xac13000;
+constexpr unsigned ife = 0xaccb000, powerOn = 1u << 31;
+unsigned mclkRoot(unsigned i) { return cam + 0x15000 + 0x1c*i; }
+unsigned phyBase(unsigned i) { return 0xace4000 + 0x2000*i; }
+}
+
+bool Controller::poll(unsigned addr, unsigned mask, unsigned target)
+{
+    for (unsigned i = 0; i < 2000; ++i) {
+        if ((hw.read32(addr) & mask) == target) return true;
+        hw.waitUs(10);
+    }
+    return false;
+}
+
+void Controller::update(unsigned addr, unsigned mask, unsigned value)
+{
+    hw.write32(addr, (hw.read32(addr) & ~mask) | (value & mask));
+}
+
+bool Controller::acquire(const Profile &v)
+{
+    constexpr unsigned routes[][5] = {{0,0,4,0,7}, {1,0,0,3,109}, {0,1,1,1,15}};
+    if (p || v.slot >= 3) return false;
+    const auto &r = routes[v.slot];
+    if (v.cci != r[0] || v.master != r[1] || v.phy != r[2] ||
+        v.mclk != r[3] || v.reset != r[4] || !hw.claim(v)) return false;
+    p = &v;
+    port.base = 0xac15000 + p->cci * 4096;
+    return true;
+}
+
+bool Controller::prepare()
+{
+    // Require collapsed, unowned Titan. The provider holds GCC and GDSC clocks.
+    savedTitan = hw.read32(titan);
+    if ((savedTitan & (powerOn | 1)) != 1) return false;
+    domain = true;
+    update(titan, 0x801, 0x800);
+    if (!poll(titan, powerOn, powerOn) || !hw.fabric(p->cci, 37500000)) return false;
+    handshake = true;
+    hw.write32(cpas + 0x5c, 1);
+    if (!poll(cpas + 0x60, 1, 1)) return false;
+    unsigned sda = 113 + 4*p->cci + 2*p->master;
+    if (!hw.cciPins(sda, sda+1) || !reset(p->reset, false)) return false;
+    port.put(0xc04, 0x7fff7ff7);
+    port.put(0xc10, 0xdd0000);
+    port.put(0xc08, ~0u);
+    port.put(0xc14, ~0u);
+    port.put(0xc00, 1);
+    if (port.get(0xc0c) & 0x1000000) return false;
+    port.put(4, 0xf73f3f7);
+    if (!poll(port.base + 0xc0c, 0x1000000, 0x1000000)) return false;
+    port.put(0xc08, 0x1000000);
+    port.put(0xc00, 1);
+    if (!cci.configureAfterReset(p->master)) return false;
+    pmic = true;
+    if (!hw.output(5, true)) return false;
+    hw.waitUs(5000);
+    return identifyPmic();
+}
+
+bool Controller::release()
+{
+    if (mapped || phyOn || writing) return false;
+    if (pmic && !hw.output(5, false)) return false;
+    pmic = false;
+    if (handshake) {
+        hw.write32(cpas + 0x5c, 0);
+        if (!poll(cpas + 0x60, 1, 0)) return false;
+        handshake = false;
+    }
+    if (domain) {
+        update(titan, 1, 1);
+        if (!poll(titan, powerOn, 0)) return false;
+        update(titan, 0x800, savedTitan);
+        domain = false;
+    }
+    if (!hw.relinquish()) return false;
+    p = nullptr;
+    return true;
+}
+
+bool Controller::reset(unsigned pin, bool high)
+{
+    return p && pin == p->reset && hw.output(pin, high);
+}
+
+bool Controller::clock(unsigned index, unsigned hz)
+{
+    if (!p || index != p->mclk || (hz && hz != 19200000)) return false;
+    const unsigned root = mclkRoot(index), gate = root + 0x18;
+    if (!hz) {
+        update(gate, 1, 0);
+        return poll(gate, 1, 0) && hw.muxMclk(100+index, false);
+    }
+    update(root, 2, 2);
+    bool ready = poll(root, powerOn, 0);
+    if (ready) {
+        update(root+4, 0x10371f, 1); // BI_TCXO, HID /1
+        update(root, 1, 1);
+        ready = poll(root, 1, 0);
+    }
+    update(root, 2, 0);
+    if (!ready || !hw.muxMclk(100+index, true)) return false;
+    update(gate, 1, 1);
+    return poll(gate, powerOn | 1, 1);
+}
+
+void Controller::startPhy(unsigned base, const Buffer &b)
+{
+    Port phy{hw, base};
+    phy.put(0x1000, 1);
+    hw.waitUs(5);
+    phy.put(0x1014, b.laneMask);
+    phy.put(0x1084, 0);
+    phy.put(0x108c, 0);
+    hw.waitUs(2);
+    phy.put(0x101c, 0x7a);
+    phy.put(0x1018, 1);
+    // v2.2.0 D-PHY. Clock lane first, then only the selected data lanes.
+    constexpr unsigned lanes[] = {0xe00, 0, 0x400, 0x800, 0xc00};
+    for (unsigned i = 0; i <= p->lanes(); ++i) {
+        unsigned o = lanes[i];
+        phy.put(o+0x94, 0);
+        phy.put(o+0xa0, 0);
+        phy.put(o+0x90, 15);
+        phy.put(o+0x98, 8);
+        phy.put(o+0x94, 7);
+        hw.waitUs(209);
+    }
+    for (unsigned i = 0; i <= p->lanes(); ++i) {
+        unsigned o = lanes[i];
+        phy.put(o+0x30, 0);
+        if (!i) phy.put(o+0x28, 4);
+        phy.put(o, i ? 0x8e : 0x80);
+        if (!i) phy.put(o+0xc, 255);
+        phy.put(o+0x38, i ? 0xfe : 0x1f);
+        phy.put(o+0x2c, 1);
+        phy.put(o+0x34, 15);
+        phy.put(o+0x1c, 10);
+        phy.put(o+0x14, 0x60);
+        phy.put(o+0x3c, 0xb8);
+        phy.put(o+4, 12);
+        phy.put(o+0x20, 0);
+        phy.put(o+8, b.settle);
+        phy.put(o+0x10, 0x52);
+    }
+    for (unsigned i = 1; i <= p->lanes(); ++i) {
+        unsigned o = lanes[i];
+        phy.put(o+0x94, 0);
+        phy.put(o+0x5c, 0);
+        phy.put(o+0x60, 0);
+        phy.put(o+0x64, 0);
+    }
+    phy.put(0x1000, 2);
+    hw.waitUs(5);
+}
+
+bool Controller::receiver(const Profile &v, bool arm)
+{
+    if (&v != p) return false;
+    Port f{hw, ife}, phy{hw, phyBase(v.phy)};
+    if (!arm) {
+        bool lateFault = false;
+        if (writing) {
+            f.put(0x1400, 0);
+            f.put(0x204, 0);
+            f.put(0x200, 0);
+            f.put(0x500, 0);
+            if (!poll(ife+0x1400, 1, 0)) return false;
+            lateFault = completed && (hw.faulted() || f.get(0x1264) ||
+                                      f.get(0x1268) || (f.get(0xec) & 16));
+            writing = false;
+        }
+        if (phyOn) {
+            phy.put(0x1014, 0);
+            phy.put(0x1000, 1);
+            hw.waitUs(2);
+            phy.put(0x1018, 0);
+            phyOn = false;
+        }
+        if (mapped && !hw.drain()) return false;
+        mapped = false;
+        return !lateFault;
+    }
+    const unsigned stride = (v.width()*5/4 + 15) & ~15u;
+    // WM frame increment is in 256-byte units. Reserve the complete final unit.
+    const unsigned bytes = (stride*v.height() + 255) & ~255u;
+    Buffer b{};
+    if (mapped || !hw.route(v.phy, v.mclk) || !hw.mapFrame(stride, v.height(), bytes, b)) return false;
+    mapped = true;
+    if (!b.settle || (v.lanes() == 4 ? b.laneMask != 0xd5 : b.laneMask != 0x81) ||
+        !b.iova || (b.iova & 255) || b.iova > (1ull<<40)-bytes ||
+        b.capacity < bytes || hw.faulted() || (f.get(0x1400) & 1)) return false;
+    startPhy(phy.base, b);
+    phyOn = true;
+    f.put(0x200, 0);
+    f.put(0x204, 0);
+    f.put(0x84, ~0u);
+    f.put(0x14, 1);
+    if (f.get(0x7c) & 1) return false;
+    f.put(0xc, 0x11);
+    f.put(0x10, 2);
+    if (!poll(ife+0x7c, 1, 1)) return false;
+    constexpr unsigned clear[] = {0x84, 0x94, 0xa4, 0xf4};
+    for (unsigned a : clear) f.put(a, ~0u);
+    f.put(0x14, 1);
+    constexpr unsigned vfe[] = {0x1014,0x1018,0x1208,0x102c,0x1030};
+    for (unsigned a : vfe) f.put(a, ~0u);
+    f.put(0x1038, 1);
+    f.put(0x1024, ~0u);
+    f.put(0x1220, ~0u);
+    f.put(0x1230, 1);
+    f.put(0x1218, ~0u);
+    f.put(0x1260, ~0u);
+    if (f.get(0xec) || f.get(0x1228) || f.get(0x8c)) return false;
+    completed = false;
+    writing = true;
+    f.put(0x500, 0x802bf240); // RDI0, VC0, DT RAW10, packing bypass
+    f.put(0x510, 8);
+    f.put(0x514, 9);
+    f.put(0x580, 3);
+    f.put(0x504, 1);
+    f.put(0x1404, uint32_t(b.iova >> 8));
+    f.put(0x1470, 0);
+    f.put(0x1408, bytes >> 8);
+    f.put(0x140c, (v.height()<<16) | (stride/16));
+    f.put(0x1410, 0);
+    f.put(0x1414, stride);
+    f.put(0x1418, 0);
+    f.put(0x1460, 0);
+    f.put(0x1400, 1);
+    constexpr unsigned masks[] = {0x80,0x90,0xa0,0xf0};
+    for (unsigned a : masks) f.put(a, ~0u);
+    f.put(0x18, 0x100010);
+    f.put(0x200, ((v.phy+1u)<<20) | (v.lanes()==4 ? 0x32100u : 0u) | (v.lanes()-1));
+    f.put(0x204, 0x41);
+    f.put(0x18, 0x100010);
+    return true;
+}
+
+Result Controller::waitFrame()
+{
+    Port f{hw, ife};
+    bool sof = false, eof = false, done = false;
+    for (unsigned i = 0; i < 500; ++i) {
+        const unsigned rdi = f.get(0xec), bus = f.get(0x1228);
+        if (hw.faulted() || f.get(0x1264) || f.get(0x1268)) return Result::fault;
+        if (rdi & 16) {
+            if (sof) return Result::fault;
+            sof = true;
+        }
+        if (!sof && ((rdi & 8) || (bus & 2))) return Result::fault;
+        eof |= (rdi & 8) != 0;
+        done |= (bus & 2) != 0;
+        if (rdi) { f.put(0xf4, rdi); f.put(0x14, 1); }
+        if (bus) { f.put(0x1220, bus); f.put(0x1230, 1); }
+        if (sof && eof && done) {
+            completed = true;
+            return Result::ok;
+        }
+        hw.waitUs(1000);
+    }
+    return Result::timeout;
+}
+}

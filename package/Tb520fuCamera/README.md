@@ -1,4 +1,4 @@
-# TB520FU 三摄控制（dev，B-165）
+# TB520FU 三摄控制（dev，B-166）
 
 当前是独立编译的控制代码。尚未链接进 XNU，没有开机探测、设备注册或应用预览。只支持 HA2437CC 上 Android 相机服务加载的这组三个模组。其他批次不要直接使用。
 
@@ -21,11 +21,16 @@
 从工作区根运行，选择新的输出目录。第二步需要已经准备好的 dev XNU 编译记录。
 
 ```bash
-out=build/tb520fu-dev/B165-check
+out=build/tb520fu-dev/B166-check
 bash work/tb520fu/tests/check_camera.sh "$out"
 python3 -B work/tb520fu/tests/build_camera_objects.py "$out"
 ```
 
-## 后续接入
+## 单帧接口与接入条件
 
-BoardIo 仍是抽象类。平台需补齐排他电源域、隐私指示、PMIC 使能、时钟、复位、CCI 中断与接收端。接入前必须确认实际 PMIC 型号及各轨的安全条件。先验证受控的只读 ID，故障时保持关闭；再验证 CSIPHY、CSID、IFE、受限 DMA 映射及单帧回收。采集、转换和 macOS 相机接口未经验证。不得默认开流。关闭出错时保留会话并重试清理，禁止在上一个接收器仍活动时复用域。
+传入长期存活的 Platform，依次构造 BoardIo、Sensor。由单个工作线程串行调用 probe(slot) 或 capture(slot)。probe 不启动 CSI。capture 复用 CamX 配置和停流顺序，只有返回 Result::ok 后，调用者才能读取平台持有的 RAW10 缓冲区。任何其他结果都要丢弃图像。cleanup 要保持所有对象存活，重试 stop()，不能复用尚未收回的资源。不能从中断上下文调用。
+
+- Controller.cpp 根据 UniXNU-tb710fu@4c507c1 同芯片时序控制 Titan GDSC、CPAS 握手、CCI 复位、GPIO5、独立 RESET、19.2 MHz MCLK 以及 D-PHY v2.2.0 → CSID-lite0 → RDI0 → WM0。设备树 ife-lite0@acca000 的 reg 是 0xaccb000，不能用节点名推导寄存器地址。CCI 引脚按 113/114、117/118、115/116 分配，禁止顺带配置其他组。
+- 主摄和前摄每行 2630 字节，步长 2640，1560 行，共 4118400 字节，WM 以 256 字节为单位向上取整至 4118528。微距步长 2000，1200 行，共 2400000 字节。行尾和帧尾对齐区不属于图像。只接受 40 位范围内的 256 字节对齐受限 IOVA。等待 SOF、EOF 和总线完成，最多 500 次轮询，每次间隔 1 ms。仅在写入停止且平台确认 DMA 已排空后解除映射。
+- 目前只有测试中的 Sim 实现 Platform。真机仍缺 RPMh/GCC/PLL 与共享时钟投票、隐私指示、受控 MMIO 和引脚复用、PHY 供电及路由、错误中断判定、SMMU 隔离及缓存同步。claim 必须确认 PMIC 未被使用，所有时钟及引脚变更在释放时恢复。禁止直通 DMA。需独立核实三路 settle、单通道掩码 0x81、时钟偏移与 WM 完成位，模拟参数不能当作实测。无平台实现时不注册相机。
+- 主机模型模拟 CCI 队列和帧事件，在内存中生成测试字节，检查行尾、末行、DMA 边界与异常回收。未验证真实图像、颜色转换、连续采集或 macOS 相机接口。
