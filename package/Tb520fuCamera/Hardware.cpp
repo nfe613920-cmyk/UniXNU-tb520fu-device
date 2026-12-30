@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SM8650 sequence based on UniXNU-tb710fu@4c507c1 and lapis Iris/RpmhIrq.
+// Never issue shared-rail votes without the system voter's paired values.
+#include "Hardware.h"
+
+namespace lapis_camera {
+namespace {
+constexpr unsigned cc=0xade0000, cpas=0xac13000, rsc=0x17a20000, tcs=rsc+0xd00;
+unsigned gpio(unsigned n) { return 0xf100000+n*4096; }
+unsigned cci(const Profile &p) { return 0xac15000+p.cci*4096; }
+unsigned phy(const Profile &p) { return 0xace4000+p.phy*8192; }
+unsigned sda(const Profile &p) { return 113+p.cci*4+p.master*2; }
+unsigned mclk(const Profile &p) { return cc+0x15000+p.mclk*28; }
+}
+
+bool Hardware::allowed(unsigned a) const
+{
+    if (!p || (a&3)) return false;
+    return a-cci(*p)<4096 || a-phy(*p)<8192 || a-0xaccb000<0x2800 ||
+        a==cc+0x132bc || a==cpas+0x5c || a==cpas+0x60 ||
+        a==mclk(*p) || a==mclk(*p)+4 || a==mclk(*p)+24;
+}
+unsigned Hardware::read32(unsigned a)
+{
+    if (!allowed(a)) { poisoned=true; return ~0u; }
+    return m.get(a);
+}
+void Hardware::write32(unsigned a, unsigned v)
+{
+    if (!allowed(a)) { poisoned=true; return; }
+    m.put(a,v);
+}
+
+bool Hardware::claim(const Profile &v)
+{
+    if (p || dma.pending() || dma.data() || v.slot>2) return false;
+    constexpr unsigned pins[][5]={{0,0,4,0,7},{1,0,0,3,109},{0,1,1,1,15}};
+    const auto &r=pins[v.slot];
+    if (v.cci!=r[0] || v.master!=r[1] || v.phy!=r[2] || v.mclk!=r[3] || v.reset!=r[4])
+        return false;
+    settle=lanes=0;
+    if (!owner.enter(v,settle,lanes)) return false;
+    unsigned data=sda(v);
+    if (!m.open(0x126000,4096) || !m.open(cc,0x20000) || !m.open(cpas,4096) ||
+        !m.open(cci(v),4096) || !m.open(phy(v),8192) || !m.open(0xaccb000,0x2800) ||
+        !m.open(rsc,0x10000) || !m.open(0x81c60000,0x20000) ||
+        !m.open(SM8550_APPS_SMMU_BASE,SM8550_APPS_SMMU_SIZE) ||
+        !m.open(gpio(5),8) || !m.open(gpio(v.reset),8) || !m.open(gpio(100+v.mclk),8) ||
+        !m.open(gpio(data),8) || !m.open(gpio(data+1),8) ||
+        (m.get(gpio(5)+4)&3) || (m.get(gpio(v.reset)+4)&3)) {
+        m.close();
+        owner.leave();
+        return false;
+    }
+    p=&v;
+    poisoned=false;
+    return true;
+}
+
+bool Hardware::poll(unsigned a, unsigned mask, unsigned expected)
+{
+    for (unsigned i=0;i<2000;++i) {
+        if ((m.get(a)&mask)==expected) return true;
+        m.delay(5);
+    }
+    return false;
+}
+
+bool Hardware::snapshot(unsigned a, unsigned mask, bool root)
+{
+    for (unsigned i=0;i<count;++i)
+        if (saved[i].addr==a && saved[i].mask==mask) return true;
+    if (count==sizeof(saved)/sizeof(*saved)) return false;
+    saved[count++]={a,mask,m.get(a)&mask,root};
+    return true;
+}
+bool Hardware::change(unsigned a, unsigned mask, unsigned value)
+{
+    if (!snapshot(a,mask)) return false;
+    m.put(a,(m.get(a)&~mask)|(value&mask));
+    return poll(a,mask,value&mask);
+}
+bool Hardware::restore(unsigned limit)
+{
+    while (count>limit) {
+        auto &s=saved[count-1];
+        m.put(s.addr,(m.get(s.addr)&~s.mask)|s.old);
+        if (!poll(s.addr,s.mask,s.old)) return false;
+        if (s.root) {
+            m.put(s.addr-4,m.get(s.addr-4)|1);
+            if (!poll(s.addr-4,1,0)) return false;
+        }
+        --count;
+    }
+    return true;
+}
+
+bool Hardware::send(const unsigned *a, const unsigned *v, unsigned n)
+{
+    if (!m.lock(Shared::rpmh)) return false;
+    const auto l=qcom_rsc_layout(m.get(rsc));
+    constexpr unsigned bit=4;
+    const unsigned own=tcs+2*l.tcs_stride, wait=m.get(own+l.wait_for_cmpl);
+    bool ok=false;
+    if (wait!=~0u && !(m.get(tcs+l.irq_status)&bit) && m.get(own+l.status)==1 &&
+        !m.get(own+l.control) && !m.get(own+l.cmd_enable)) {
+        QcomRpmhWrite ops[24];
+        unsigned len=qcom_rpmh_active_request(&l,2,a,v,n,ops,24);
+        unsigned before=len ? m.irq(bit,bit) : ~0u;
+        if (before!=~0u) {
+            for (unsigned i=0;i<len;++i) m.put(tcs+ops[i].offset,ops[i].value);
+            ok=poll(tcs+l.irq_status,bit,bit) && poll(own+l.status,~0u,1);
+            for (unsigned i=0;i<n && ok;++i)
+                ok=(m.get(own+0x40+i*l.cmd_stride)&0x10100)==0x10100;
+            if (m.get(own+l.status)==1) {
+                m.put(own+l.control,1<<16);
+                len=qcom_rpmh_finish(&l,2,ops,24);
+                for (unsigned i=0;i<len;++i) m.put(tcs+ops[i].offset,ops[i].value);
+                m.put(own+l.wait_for_cmpl,wait);
+            } else ok=false;
+            if (m.irq(bit,before)==~0u) ok=false;
+        }
+    }
+    m.unlock(Shared::rpmh);
+    return ok;
+}
+bool Hardware::vote(bool on)
+{
+    const unsigned *v=on ? active : idle;
+    return send(addr,v,3) && send(addr+3,v+3,2);
+}
+
+bool Hardware::powerUp()
+{
+    if (!p || m.get(rsc)!=0x30200 || m.get(rsc+12)!=0x800c8104) return false;
+    const char *names[]={"mxc.lvl","mmcx.lvl","mx.lvl","MM1","MM0","ldoi2"};
+    unsigned minimum[5]={0,0,0,0x60080020,0x60080020};
+    for (unsigned i=0;i<6;++i) {
+        QcomRpmhResource res{};
+        if (!m.lookup(names[i],res) || !res.address ||
+            ((res.address>>16)&7)!=(i<3 ? 3u : i<5 ? 5u : 4u)) return false;
+        if (i<3 && (qcom_rpmh_level_index(&res,256,&minimum[i]) ||
+                    res.levels[minimum[i]]<256)) return false;
+        addr[i]=res.address;
+        for (unsigned j=0;j<i;++j) if (addr[j]==addr[i]) return false;
+    }
+    if (!owner.aggregate(minimum,active,idle)) return false;
+    for (unsigned i=0;i<3;++i)
+        if (active[i]<minimum[i] || active[i]<idle[i] || active[i]>=16) return false;
+    for (unsigned i=3;i<5;++i)
+        if ((active[i]&0x60000000)!=0x60000000 || (active[i]&0x3fff)<32 ||
+            ((active[i]>>14)&0x3fff)<32) return false;
+    votes=true;
+    if (!vote(true)) return false;
+    constexpr unsigned branches[]={4,0x28,8,12,16,0x1c};
+    for (auto off:branches)
+        if (!change(0x126000+off,off==4 || off==0x28 ? 1 : 3,1)) return false;
+    m.delay(100);
+    if (!change(cc+0x132ec,1,1) || !source(0x132d4,1)) return false;
+    constexpr unsigned shift[]={0x1330c,0x13314,0x13318,0x132b8};
+    for (auto off:shift) if (!change(cc+off,1,1)) return false;
+    boundary=count;
+    return true;
+}
+
+bool Hardware::source(unsigned off, unsigned value)
+{
+    unsigned a=cc+off;
+    if ((m.get(a)&3) || !change(a,2,2) || !poll(a,0x80000000,0) ||
+        !snapshot(a+4,0x10371f,true)) return false;
+    m.put(a+4,(m.get(a+4)&~0x10371fu)|value);
+    m.put(a,m.get(a)|1);
+    if (!poll(a,1,0)) return false;
+    m.put(a,m.get(a)&~2u);
+    return (m.get(a+4)&0x10371f)==value;
+}
+bool Hardware::gate(unsigned off)
+{
+    return change(cc+off,1,1) && poll(cc+off,0x80000001,1);
+}
+bool Hardware::pll()
+{
+    unsigned mode=m.get(cc);
+    if ((mode&5) || m.get(cc+4))
+        return (mode&0x80000001)==0x80000001 && (m.get(cc+4)&1) &&
+            (m.get(cc+16)&0xffff)==62 && m.get(cc+20)==0x8000;
+    constexpr unsigned init[][2]={
+        {16,0x4444003e},{20,0x8000},{32,0x20485699},{36,0x182261},
+        {40,0x82aa299c},{44,0},{48,3},{52,0x9000},{56,0x34},{24,0x8400},{28,5}
+    };
+    for (auto &r:init) if (!change(cc+r[0],~0u,r[1])) return false;
+    return change(cc,4,4) && change(cc+4,1,1) && poll(cc,0x80000000,0x80000000)
+        && change(cc+24,7,7) && change(cc,1,1);
+}
+bool Hardware::fabric(unsigned index, unsigned hz)
+{
+    if (!p || p->cci!=index || hz!=37500000 || !pll()) return false;
+    if (!source(0x10034,0x20e) || !source(0x10018,0x203) ||
+        !source(0x1325c,0x203) || !source(0x131cc+index*28,0x21f)) return false;
+    constexpr unsigned gates[]={0x13220,0x132d0,0x1322c,0x13294,0x13290,0x13274,0x13284};
+    for (auto g:gates) if (!gate(g)) return false;
+    unsigned root=mclk(*p);
+    return gate(0x131e4+index*28) && !(m.get(root)&3) && !(m.get(root+24)&1) &&
+        snapshot(root,2) && snapshot(root+4,0x10371f,true) && snapshot(root+24,1);
+}
+
+bool Hardware::output(unsigned pin, bool high)
+{
+    if (!p || (pin!=5 && pin!=p->reset)) return false;
+    unsigned a=gpio(pin), egpio=pin==7 ? 0x1000 : 0;
+    return change(a+4,2,high ? 2 : 0) && change(a,0x3ff|egpio,0x200|egpio);
+}
+bool Hardware::muxMclk(unsigned pin, bool on)
+{
+    return p && pin==100u+p->mclk && change(gpio(pin),0x3ff,on ? 4 : 5);
+}
+bool Hardware::cciPins(unsigned data, unsigned clk)
+{
+    return p && data==sda(*p) && clk==data+1 &&
+        change(gpio(data),0x3ff,7) && change(gpio(clk),0x3ff,7);
+}
+bool Hardware::route(unsigned n, unsigned clk)
+{
+    if (!p || n!=p->phy || clk!=p->mclk || !settle || lanes!=(p->slot==2 ? 0x81 : 0xd5))
+        return false;
+    const unsigned a[]={addr[5]+8,addr[5],addr[5]+4}, v[]={7,880,1};
+    rail=true;
+    if (!send(a,v,3)) return false;
+    m.delay(1000);
+    if (n==4 && !change(cpas+0x1e0,0x101,0)) return false;
+    const unsigned timer=0x150e4+n*32;
+    const unsigned roots[]={0x13238,0x1104c,timer,0x13000,0x13028};
+    for (auto r:roots) if (!source(r,0x105)) return false;
+    const unsigned gates[]={0x13250,timer+24,timer+28,0x13050,0x13024,0x13040,0x1304c,0x13018};
+    for (auto g:gates) if (!gate(g)) return false;
+    return true;
+}
+bool Hardware::mapFrame(unsigned stride, unsigned height, unsigned bytes, Buffer &b)
+{
+    if (!p || poisoned || !rail || stride!=(p->slot==2 ? 2000u : 2640u) ||
+        height!=p->height() || bytes!=((stride*height+255)&~255u)) return false;
+    b={0,0,lanes,settle};
+    return dma.attach(bytes,b);
+}
+bool Hardware::stopFabric()
+{
+    if (dma.pending() && !dma.detach()) return false;
+    if (!restore(boundary)) return false;
+    if (rail) {
+        unsigned a=addr[5]+4, v=0;
+        if (!send(&a,&v,1)) return false;
+        rail=false;
+    }
+    return true;
+}
+bool Hardware::relinquish(bool keepFrame)
+{
+    if (dma.pending() || rail || !restore(0) || (votes && !vote(false))) return false;
+    if (!keepFrame) dma.discard();
+    votes=false;
+    boundary=0;
+    m.close();
+    owner.leave();
+    p=nullptr;
+    return true;
+}
+}

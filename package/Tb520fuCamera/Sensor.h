@@ -31,7 +31,7 @@ enum class Result { ok, invalid, busy, power, read, identity, configure, receive
 struct Io {
     virtual bool acquire(const Profile &) = 0;
     virtual bool prepare() = 0;
-    virtual bool release() = 0;
+    virtual bool release(bool keepFrame) = 0;
     virtual Result waitFrame() = 0;
     virtual bool ldo(unsigned index, bool on) = 0;
     virtual bool clock(unsigned mclk, unsigned hz) = 0;
@@ -54,7 +54,7 @@ class Sensor {
     bool send(Span<Write> table);
     Result identity();
     Result powerAndIdentify(unsigned slot);
-    Result unwind(Result status);
+    Result unwind(Result status, bool captureDone = false);
 public:
     explicit Sensor(Io &backend) : io(backend) {}
     Sensor(const Sensor &) = delete;

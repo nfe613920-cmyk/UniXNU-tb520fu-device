@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Reuse the Iris Apps SMMU allocator and the framework's inactive 4K builder.
+// One private, contiguous, page-rounded frame. No identity or bypass fallback.
+#include "Hardware.h"
+
+namespace lapis_camera {
+namespace {
+constexpr unsigned base = SM8550_APPS_SMMU_BASE, iova = 0x200000, budget = 2000;
+unsigned rd(void *c, unsigned off) { return static_cast<Machine *>(c)->get(base+off); }
+void wr(void *c, unsigned off, unsigned v) { static_cast<Machine *>(c)->put(base+off,v); }
+}
+
+bool FrameDomain::attach(unsigned bytes, Buffer &b)
+{
+    if (pending() || frame.va || !bytes || bytes > 0x400000 || !m.lock(Shared::smmu)) return false;
+    const sm8550_apps_smmu_io io{&m,rd,wr};
+    const uint16_t streams[] = {0x800,0x820}; // DT 0x800 mask 0x20
+    ArmSmmu4KIo kit = m.registers();
+    bool ok = false;
+    do {
+        if (sm8550_apps_smmu_pick(&io,streams,2,&d)) break;
+        constexpr unsigned widths[] = {32,36,40,42,44,48};
+        unsigned code = (d.id2>>4)&15;
+        if (code >= 6) break;
+        unsigned bits = widths[code], length = (bytes+4095)&~4095u;
+        if (!m.allocate(tables,16384,bits) || !m.allocate(frame,length,bits)) break;
+        config = {32,bits,tables.pa,1024};
+        ArmSmmu4KRange range{iova,frame.pa,length,ArmSmmu4KRead|ArmSmmu4KWrite,1,3};
+        if (ArmSmmu4KBuild(&config,&range,1,static_cast<uint64_t *>(tables.va),4,&result)
+            || result.leaf_pages != length/4096) break;
+        m.sync(frame,false);
+        m.sync(tables,false);
+        context = {&config,nullptr,&result,nullptr,d.id0,d.id2,d.asid,0,0,1,0};
+        cb = (d.pages+d.bank)*4096;
+        if (!owner.bankIrq(d.bank,true)) break;
+        irq = claimed = true;
+        oldActlr = rd(&m,cb+4);
+        wr(&m,cb+4,oldActlr|1); // lapis qcom,actlr <0x800 0x20 1>
+        if (rd(&m,cb+4)!=(oldActlr|1)) break;
+        ArmSmmu4KProgramResult r{};
+        auto status = ArmSmmu4KProgramDisabledContext(&kit,d.bank,&context,budget,&r);
+        programmed = r.must_retain_tables || r.enabled;
+        if (status || !r.enabled) break;
+        checkSlots = true;
+        if (sm8550_apps_smmu_route(&io,&d)) break;
+        b.iova = iova;
+        b.capacity = length;
+        ok = true;
+    } while (false);
+    if (!ok && retire()) discard();
+    m.unlock(Shared::smmu);
+    return ok;
+}
+
+bool FrameDomain::fault()
+{
+    return !d.routed || (rd(&m,cb+0x58)&0xc00001feu);
+}
+
+// Caller holds the global Apps lock. Never release tables on a failed
+// ownership check, stream readback, disable or TLB synchronization.
+bool FrameDomain::retire()
+{
+    if (claimed) {
+        if (d.routed) {
+            for (unsigned i=0; i<d.count; ++i) {
+                unsigned off = 4*d.slots[i];
+                if (rd(&m,0x800+off)!=(0x80000000u|d.sids[i]) ||
+                    rd(&m,0xc00+off)!=d.bank) return false;
+            }
+            const sm8550_apps_smmu_io io{&m,rd,wr};
+            sm8550_apps_smmu_unroute(&io,&d);
+        }
+        if (checkSlots) {
+            for (unsigned i=0; i<d.count; ++i) {
+                unsigned off = 4*d.slots[i];
+                if ((rd(&m,0x800+off)&0x80000000u) || rd(&m,0xc00+off)!=(2u<<16))
+                    return false;
+            }
+            // Slots are free now. A later TLB retry must not touch new owners.
+            checkSlots = false;
+        }
+        if (programmed) {
+            auto kit = m.registers();
+            ArmSmmu4KProgramResult r{};
+            if (ArmSmmu4KDisableOwnedContext(&kit,d.bank,&context,budget,&r) ||
+                !r.disabled_verified || !r.tlb_synchronized || r.must_retain_tables) return false;
+            programmed = false;
+        }
+        unsigned fsr=rd(&m,cb+0x58)&0xc00001feu;
+        if (fsr) {
+            wr(&m,cb+0x58,fsr);
+            if (rd(&m,cb+0x58)&0xc00001feu) return false;
+        }
+        if (irq && !owner.bankIrq(d.bank,false)) return false;
+        irq = false;
+        wr(&m,cb+4,oldActlr);
+        wr(&m,0x1000+4*d.bank,0);
+        wr(&m,0x1800+4*d.bank,0);
+        if (rd(&m,cb+4)!=oldActlr || rd(&m,0x1000+4*d.bank) || rd(&m,0x1800+4*d.bank))
+            return false;
+        claimed = false;
+    }
+    if (tables.va) m.freeMemory(tables);
+    return true;
+}
+
+bool FrameDomain::detach()
+{
+    if (!pending()) return true;
+    if (!owner.fenceWriters() || !m.lock(Shared::smmu)) return false;
+    // After a failed disable the streams may already be detached. A
+    // cleanup retry cannot publish a frame and needs no live route.
+    bool bad = d.routed && (fault() || owner.receiverError());
+    bool ok = retire();
+    m.unlock(Shared::smmu);
+    if (!ok) return false;
+    if (!frame.va) return true;
+    m.sync(frame,true);
+    exposed = !bad;
+    if (bad) discard();
+    return !bad;
+}
+
+void FrameDomain::discard()
+{
+    if (pending()) return;
+    if (frame.va) m.freeMemory(frame);
+    exposed = false;
+}
+}

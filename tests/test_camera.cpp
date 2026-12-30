@@ -21,7 +21,7 @@ struct Fake final : Io {
     }
     bool prepare() override { return held; }
     Result waitFrame() override { return Result::ok; }
-    bool release() override {
+    bool release(bool) override {
         assert(held && !enabled && !active && !rails && !high && !armed);
         held = false;
         return true;

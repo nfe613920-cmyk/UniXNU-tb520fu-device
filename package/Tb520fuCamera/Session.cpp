@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+#include "Session.h"
+
+namespace lapis_camera {
+Session::Session(Owner &owner)
+    : hardware(machine,owner), board(hardware), sensor(board) {}
+
+Result Session::probe(unsigned slot) { return sensor.probe(slot); }
+
+Result Session::capture(unsigned slot, const void *&raw)
+{
+    raw=nullptr;
+    Result status=sensor.capture(slot);
+    if (status!=Result::ok) return status;
+    raw=hardware.data();
+    return raw ? Result::ok : Result::fault;
+}
+
+Result Session::close()
+{
+    Result status=sensor.stop();
+    if (status==Result::ok) hardware.discard();
+    return status;
+}
+}

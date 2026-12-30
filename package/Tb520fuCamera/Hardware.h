@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+#pragma once
+#include "Controller.h"
+#include "../Tb520fuIris/Sm8550AppsSmmu.h"
+#include "../Tb520fuA750/QcomRpmh.h"
+#include "ArmSmmu4KProgram.h"
+
+namespace lapis_camera {
+// Supplied by the camera service. No default grants. Hold privacy indicator,
+// both IFE/SFE masters idle, clock/pin ownership and IRQ policy through leave.
+// The shared voter supplies aggregate ARC/BCM words with and without this
+// client (mxc, mmcx, mx, MM1, MM0). LDOI3 stays on at 1200 mV throughout.
+// LDOI2 must be exclusively available and initially off.
+struct Owner {
+    virtual bool enter(const Profile &, uint8_t &settle, uint8_t &laneMask) = 0;
+    virtual bool aggregate(const uint32_t minimum[5], uint32_t active[5], uint32_t idle[5]) = 0;
+    virtual bool bankIrq(unsigned bank, bool install) = 0;
+    virtual bool fenceWriters() = 0;
+    virtual bool receiverError() = 0;
+    virtual void leave() = 0;
+protected:
+    ~Owner() = default;
+};
+
+struct Memory { void *va; uint64_t pa; unsigned bytes; void *handle; };
+enum class Shared { rpmh, smmu };
+struct Machine {
+    virtual bool open(unsigned base, unsigned bytes) = 0;
+    virtual void close() = 0;
+    virtual uint32_t get(unsigned addr) = 0;
+    virtual void put(unsigned addr, uint32_t v) = 0;
+    virtual void delay(unsigned us) = 0;
+    virtual bool lock(Shared) = 0;
+    virtual void unlock(Shared) = 0;
+    virtual unsigned irq(unsigned mask, unsigned value) = 0;
+    virtual bool lookup(const char *name, QcomRpmhResource &) = 0;
+    virtual bool allocate(Memory &, unsigned bytes, unsigned bits) = 0;
+    virtual void freeMemory(Memory &) = 0;
+    virtual void sync(Memory &, bool forCpu) = 0;
+    virtual ArmSmmu4KIo registers() = 0;
+protected:
+    ~Machine() = default;
+};
+
+class FrameDomain {
+    Machine &m;
+    Owner &owner;
+    sm8550_apps_smmu_domain d{};
+    ArmSmmu4KConfig config{};
+    ArmSmmu4KResult result{};
+    ArmSmmu4KContextConfig context{};
+    Memory tables{}, frame{};
+    unsigned cb = 0, oldActlr = 0;
+    bool checkSlots = false, claimed = false, programmed = false, irq = false, exposed = false;
+    bool retire();
+public:
+    FrameDomain(Machine &bus, Owner &o) : m(bus), owner(o) {}
+    FrameDomain(const FrameDomain &) = delete;
+    FrameDomain &operator=(const FrameDomain &) = delete;
+    bool attach(unsigned bytes, Buffer &);
+    bool fault();
+    bool detach();
+    bool pending() const { return claimed || tables.va; }
+    const void *data() const { return exposed ? frame.va : nullptr; }
+    void discard();
+};
+
+class Hardware final : public Platform {
+    Machine &m;
+    Owner &owner;
+    FrameDomain dma;
+    const Profile *p = nullptr;
+    uint8_t settle = 0, lanes = 0;
+    struct Change { unsigned addr, mask, old; bool root; } saved[96]{};
+    unsigned count = 0, boundary = 0;
+    uint32_t addr[6]{}, active[5]{}, idle[5]{};
+    bool votes = false, rail = false, poisoned = false;
+    bool poll(unsigned a, unsigned mask, unsigned expected);
+    bool change(unsigned a, unsigned mask, unsigned value);
+    bool snapshot(unsigned a, unsigned mask, bool root = false);
+    bool restore(unsigned limit);
+    bool source(unsigned offset, unsigned value);
+    bool gate(unsigned offset);
+    bool pll();
+    bool send(const unsigned *, const unsigned *, unsigned n);
+    bool vote(bool on);
+    bool allowed(unsigned a) const;
+    bool claim(const Profile &) final;
+    bool powerUp() final;
+    bool stopFabric() final;
+    bool relinquish(bool keepFrame) final;
+    unsigned read32(unsigned a) final;
+    void write32(unsigned a, unsigned v) final;
+    void waitUs(unsigned us) final { m.delay(us); }
+    bool output(unsigned pin, bool high) final;
+    bool muxMclk(unsigned pin, bool on) final;
+    bool cciPins(unsigned sda, unsigned scl) final;
+    bool fabric(unsigned cci, unsigned hz) final;
+    bool route(unsigned phy, unsigned mclk) final;
+    bool mapFrame(unsigned stride, unsigned height, unsigned bytes, Buffer &) final;
+    bool faulted() final { return poisoned || dma.fault() || owner.receiverError(); }
+    bool drain() final { return dma.detach(); }
+public:
+    Hardware(Machine &bus, Owner &o) : m(bus), owner(o), dma(bus,o) {}
+    // Call only after capture returned ok. Pointer valid until discard().
+    const void *data() const { return p ? nullptr : dma.data(); }
+    void discard() { if (!p) dma.discard(); }
+};
+}

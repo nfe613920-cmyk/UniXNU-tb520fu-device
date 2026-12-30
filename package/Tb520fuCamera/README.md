@@ -1,4 +1,4 @@
-# TB520FU 三摄控制（dev，B-166）
+# TB520FU 三摄控制（dev，B-167）
 
 当前是独立编译的控制代码。尚未链接进 XNU，没有开机探测、设备注册或应用预览。只支持 HA2437CC 上 Android 相机服务加载的这组三个模组。其他批次不要直接使用。
 
@@ -21,16 +21,23 @@
 从工作区根运行，选择新的输出目录。第二步需要已经准备好的 dev XNU 编译记录。
 
 ```bash
-out=build/tb520fu-dev/B166-check
+out=build/tb520fu-dev/B167-check
 bash work/tb520fu/tests/check_camera.sh "$out"
 python3 -B work/tb520fu/tests/build_camera_objects.py "$out"
 ```
 
 ## 单帧接口与接入条件
 
-传入长期存活的 Platform，依次构造 BoardIo、Sensor。由单个工作线程串行调用 probe(slot) 或 capture(slot)。probe 不启动 CSI。capture 复用 CamX 配置和停流顺序，只有返回 Result::ok 后，调用者才能读取平台持有的 RAW10 缓冲区。任何其他结果都要丢弃图像。cleanup 要保持所有对象存活，重试 stop()，不能复用尚未收回的资源。不能从中断上下文调用。
+由系统服务传入长期存活的 Owner 并构造 Session。单个工作线程串行调用 probe(slot) 或 capture(slot, raw)。probe 不启动 CSI。capture 复用 CamX 配置和停流顺序，只有返回 Result::ok 后，调用者才能读取平台持有的 RAW10 缓冲区。任何其他结果都要丢弃图像。cleanup 要保持所有对象存活，重试 close()，不能复用尚未收回的资源。不能从中断上下文调用。
 
 - Controller.cpp 根据 UniXNU-tb710fu@4c507c1 同芯片时序控制 Titan GDSC、CPAS 握手、CCI 复位、GPIO5、独立 RESET、19.2 MHz MCLK 以及 D-PHY v2.2.0 → CSID-lite0 → RDI0 → WM0。设备树 ife-lite0@acca000 的 reg 是 0xaccb000，不能用节点名推导寄存器地址。CCI 引脚按 113/114、117/118、115/116 分配，禁止顺带配置其他组。
 - 主摄和前摄每行 2630 字节，步长 2640，1560 行，共 4118400 字节，WM 以 256 字节为单位向上取整至 4118528。微距步长 2000，1200 行，共 2400000 字节。行尾和帧尾对齐区不属于图像。只接受 40 位范围内的 256 字节对齐受限 IOVA。等待 SOF、EOF 和总线完成，最多 500 次轮询，每次间隔 1 ms。仅在写入停止且平台确认 DMA 已排空后解除映射。
-- 目前只有测试中的 Sim 实现 Platform。真机仍缺 RPMh/GCC/PLL 与共享时钟投票、隐私指示、受控 MMIO 和引脚复用、PHY 供电及路由、错误中断判定、SMMU 隔离及缓存同步。claim 必须确认 PMIC 未被使用，所有时钟及引脚变更在释放时恢复。禁止直通 DMA。需独立核实三路 settle、单通道掩码 0x81、时钟偏移与 WM 完成位，模拟参数不能当作实测。无平台实现时不注册相机。
-- 主机模型模拟 CCI 队列和帧事件，在内存中生成测试字节，检查行尾、末行、DMA 边界与异常回收。未验证真实图像、颜色转换、连续采集或 macOS 相机接口。
+- Session 串联 XnuMachine、Hardware、BoardIo 和 Sensor。成功时 raw 指向内核缓冲区，调用者只处理有效行，完成后调用 close() 释放并清零。close() 失败时不能销毁对象、交付帧或开始下一次采集。
+
+## B-167 平台后端
+
+- Hardware.cpp 复用设备仓 QcomRpmh、Iris 的 TCS2 互斥和 IRQ 更新机制，从 CMD DB 解析 mxc、mmcx、mx、MM1、MM0 及 ldoi2。共享投票由 Owner 提供聚合值和退出值。要求 ldoi2 初始空闲，CSI 使用 880 mV，1.2 V 的 ldoi3 由共享使用者维持，本驱动不关闭它。记录并逆序恢复 GCC、CAM_CC、PLL、引脚和路由改动。
+- FrameDomain.cpp 使用设备仓 Sm8550AppsSmmu 与框架 dev 的 ArmSmmu4K。独占 IFE 和 SFE 后才可使用 DT 匹配的两条流 0x800、0x820，任一冲突均拒绝。仅将单帧按 4 KiB 取整后以读写、不可执行方式映射到 IOVA 0x200000。页表另行分配。禁止直通和物理地址回退。撤销路由后等待上下文禁用及 TLB 同步成功，再回收页表和同步帧缓存。重试时不再次修改已归还的流槽。
+- XnuMachine.cpp 使用 IOKit 映射、物理连续的 IOBufferMemoryDescriptor 和 ARM64 缓存维护。要求完整 16 KiB 对齐分配，大块内存分配失败则退出。同步前后使用 DSB，交给设备前 CIVAC，排空写入后 IVAC。ArmSmmu4K 接口要求对齐的 64 位 TTBR 访问，与现有 Iris 拆分访问不同，必须先核实此机型的访问限制。
+- 主机测试使用模拟寄存器、内存、CCI 和 Owner，运行真实控制、投票、页表及路由代码。三路分别连续模拟两次单帧，包含 TLB 超时后槽位被其他使用者占用、清理重试与错误帧丢弃。编译脚本检查 12 个 arm64e 对象、内部符号和缓存指令，不链接内核。
+- 尚无生产 Owner。必须由系统服务提供互斥与隐私指示、共享资源聚合、IRQ 安装与错误监测、写入排空证明，并核实三路 settle、单通道掩码、CCI1 和 PHY 时钟偏移及 WM 完成位。测试桩不能用于真机。未注册服务，未验证真机上电、DMA 或预览。

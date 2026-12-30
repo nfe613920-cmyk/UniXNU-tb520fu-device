@@ -29,7 +29,9 @@ struct Sim final : Platform {
         held = fail!=busy;
         return held;
     }
-    bool relinquish() override {
+    bool powerUp() override { return held; }
+    bool stopFabric() override { return held; }
+    bool relinquish(bool) override {
         assert(fail==powered || regs[titan]==1);
         assert(held && !mapped && !mux && !rails && !poweredUp && !high && !dma);
         if (fail==releaseFail) return false;

@@ -35,6 +35,22 @@ def check_tree(dtb):
         path = "/soc/" + device
         require(get(path, "reg")[:2] == [address, length], path)
     require(get("/soc/qcom,ife-lite0@acca000", "status", "s") == ["ok"], "IFE-lite0")
+    smmu = "/soc/apps-smmu@15000000"
+    ife = "/soc/qcom,cam_smmu/msm_cam_smmu_ife"
+    require(get(smmu, "reg")[:2] == [0x15000000, 0x100000], smmu)
+    require(get(ife, "iommus") == get(smmu, "phandle") + [0x800, 0x20], "IFE streams")
+    require(get(smmu, "qcom,actlr")[:3] == [0x800, 0x20, 1], "IFE ACTLR")
+    require(get(ife, "qcom,iommu-dma-addr-pool") == [0, 0x100000, 15, 0xffe00000], "IFE IOVA")
+    require(get("/reserved-memory/aop_cmd_db_region@81c60000", "reg") ==
+            [0, 0x81c60000, 0, 0x20000], "CMD DB")
+    require(get("/soc/rsc@17a00000", "reg")[-2:] == [0x17a20000, 0x10000], "RPMh")
+    supplies = {}
+    for index, volts, prop in ((2, 880000, "csi-vdd-0p9-supply"), (3, 1200000, "csi-vdd-1p2-supply")):
+        rail = f"/soc/rsc@17a00000/drv@2/rpmh-regulator-ldoi{index}"
+        child = rail + f"/regulator-pm-v8-l{index}"
+        require(get(rail, "qcom,resource-name", "s") == [f"ldoi{index}"], rail)
+        require(get(child, "regulator-min-microvolt") == [volts], child)
+        supplies[prop] = get(child, "phandle")
     pmic = "/soc/qcom,qupv3_1_geni_se@ac0000/i2c@a98000/wl2868c@2F"
     enable = get(pmic, "en-gpio")
     require(enable[1:] == [5, 0] and get(pmic, "reg") == [0x2f]
@@ -48,6 +64,8 @@ def check_tree(dtb):
         require(get(parent, "reg") == [base, 4096] and get(receiver, "reg") == [addr, 8192], node)
         require(get(receiver, "compatible", "s")[0] == "qcom,csiphy-v2.2.0", receiver)
         require(get(parent, "clock-rates")[0] == 37500000, parent)
+        for prop, expected in supplies.items():
+            require(get(receiver, prop) == expected, prop)
         timing = parent + "/qcom,i2c_fast_mode"
         for prop, value in {"cci-clk-src": 37500000, "hw-tsp": 3, "hw-trdhld": 6,
                             "hw-tbuf": 62, "hw-thd-sta": 35, "hw-thd-dat": 22,

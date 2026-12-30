@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+#pragma once
+#include "XnuMachine.h"
+#include "BoardIo.h"
+
+namespace lapis_camera {
+// Service-owned, serialized, long-lived storage. No automatic probe or capture.
+// Only destroy after close() succeeds. A failed close retains the lease.
+class Session final {
+    XnuMachine machine;
+    Hardware hardware;
+    BoardIo board;
+    Sensor sensor;
+public:
+    explicit Session(Owner &owner);
+    Result probe(unsigned slot);
+    Result capture(unsigned slot, const void *&raw);
+    Result close();
+};
+}

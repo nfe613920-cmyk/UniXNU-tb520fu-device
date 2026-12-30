@@ -40,6 +40,7 @@ bool Controller::acquire(const Profile &v)
 bool Controller::prepare()
 {
     // Require collapsed, unowned Titan. The provider holds GCC and GDSC clocks.
+    if (!hw.powerUp()) return false;
     savedTitan = hw.read32(titan);
     if ((savedTitan & (powerOn | 1)) != 1) return false;
     domain = true;
@@ -67,7 +68,7 @@ bool Controller::prepare()
     return identifyPmic();
 }
 
-bool Controller::release()
+bool Controller::release(bool keepFrame)
 {
     if (mapped || phyOn || writing) return false;
     if (pmic && !hw.output(5, false)) return false;
@@ -78,12 +79,14 @@ bool Controller::release()
         handshake = false;
     }
     if (domain) {
+        if (!hw.stopFabric()) return false;
         update(titan, 1, 1);
         if (!poll(titan, powerOn, 0)) return false;
         update(titan, 0x800, savedTitan);
         domain = false;
     }
-    if (!hw.relinquish()) return false;
+    if (!hw.relinquish(keepFrame && completed)) return false;
+    completed = false;
     p = nullptr;
     return true;
 }
@@ -187,7 +190,8 @@ bool Controller::receiver(const Profile &v, bool arm)
             phy.put(0x1018, 0);
             phyOn = false;
         }
-        if (mapped && !hw.drain()) return false;
+        if (mapped && !hw.drain()) { completed = false; return false; }
+        if (lateFault) completed = false;
         mapped = false;
         return !lateFault;
     }

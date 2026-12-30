@@ -18,6 +18,16 @@ for name in camera camera_cci camera_rails camera_controller; do
     g++ "${flags[@]}" "${inputs[@]}" -o "$out/$name"
     "$out/$name"
 done
+kit=$dev/../dev/kits/ArmSmmu4K
+objects=()
+for unit in "$kit"/ArmSmmu4K{,Context,Program}.c "$src"/../{Tb520fuIris/Sm8550AppsSmmu,Tb520fuA750/QcomRpmh}.c; do
+    obj="$out/$(basename "$unit" .c).host.o"
+    gcc -std=c11 "${flags[@]:1}" -c "$unit" -o "$obj"
+    objects+=("$obj")
+done
+g++ "${flags[@]}" -I"$kit" "$dev/tests/test_camera_hardware.cpp" \
+    "$src"/{Hardware,FrameDomain,Sensor,Controller}.cpp "${objects[@]}" -o "$out/camera_hardware"
+"$out/camera_hardware"
 # Negative controls use only the local copies in this run's output directory.
 cp "$dtb" "$out/bad.dtb"
 fdtput -t u "$out/bad.dtb" /soc/qcom,cci1@ac16000/qcom,cam-sensor1 cci-master 1
@@ -31,6 +41,12 @@ if python3 -B "$dev/scripts/lapis-camera.py" "$vendor" "$out/bad-ife.dtb" "$out/
     exit 1
 fi
 grep -q 'ValueError: .*ife-lite0' "$out/ife.err"
+cp "$dtb" "$out/bad-smmu.dtb"
+fdtput -t x "$out/bad-smmu.dtb" /soc/qcom,cam_smmu/msm_cam_smmu_ife iommus 51 800 0
+if python3 -B "$dev/scripts/lapis-camera.py" "$vendor" "$out/bad-smmu.dtb" "$out/bad.inc" 2>"$out/smmu.err"; then
+    exit 1
+fi
+grep -q 'ValueError: IFE streams' "$out/smmu.err"
 mkdir "$out/bad"
 touch "$out/bad/com.qti.sensormodule.lapis_lce_gc13a0_main.bin"
 if python3 -B "$dev/scripts/lapis-camera.py" "$out/bad" "$dtb" "$out/bad.inc" 2>"$out/module.err"; then
@@ -38,4 +54,4 @@ if python3 -B "$dev/scripts/lapis-camera.py" "$out/bad" "$dtb" "$out/bad.inc" 2>
 fi
 grep -q 'ValueError: unrecognized module' "$out/module.err"
 test ! -e "$out/bad.inc"
-echo 'Wrong CCI route, IFE aperture and unknown CamX input rejected'
+echo 'Wrong CCI route, IFE aperture, stream mask and unknown CamX input rejected'

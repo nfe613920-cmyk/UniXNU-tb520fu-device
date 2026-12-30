@@ -10,12 +10,15 @@ struct Buffer {
     uint8_t laneMask, settle; // validated for this mode by the owner, no cross-board default
 };
 
-// Operations are synchronous and serialized. No default MMIO or DMA provider.
+// Operations are synchronous and serialized. No implicit camera activation.
 struct Platform {
-    // Exclusive idle camera, privacy indicator, RPMh votes, GCC, CAM_CC access.
+    // claim acquires an idle camera and privacy indicator. powerUp then applies
+    // RPMh votes and GCC/CAM_CC clocks under a retryable lease.
     // PMIC enable must be low. Pin/clock state must be saved and restored by relinquish, even on failure.
     virtual bool claim(const Profile &) = 0;
-    virtual bool relinquish() = 0;
+    virtual bool powerUp() = 0;
+    virtual bool stopFabric() = 0;
+    virtual bool relinquish(bool keepFrame) = 0;
     // Ordered MMIO (including ARM outer-shareable barriers) in owned windows only.
     virtual uint32_t read32(unsigned address) = 0;
     virtual void write32(unsigned address, uint32_t value) = 0;
@@ -56,7 +59,7 @@ class Controller : public Io {
     void update(unsigned addr, unsigned mask, unsigned value);
     bool acquire(const Profile &) final;
     bool prepare() final;
-    bool release() final;
+    bool release(bool keepFrame) final;
     bool clock(unsigned index, unsigned hz) final;
     bool reset(unsigned pin, bool high) final;
     void delayUs(unsigned us) final { hw.waitUs(us); }

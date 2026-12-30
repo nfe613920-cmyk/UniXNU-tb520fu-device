@@ -78,10 +78,10 @@ Result Sensor::capture(unsigned slot)
 {
     Result r = start(slot);
     if (r != Result::ok) return r;
-    return unwind(io.waitFrame());
+    return unwind(io.waitFrame(), true);
 }
 
-Result Sensor::unwind(Result status)
+Result Sensor::unwind(Result status, bool captureDone)
 {
     if (!p) return status;
     bool ok = true;
@@ -95,7 +95,7 @@ Result Sensor::unwind(Result status)
         else ok = false;
         io.delayUs(s.ms * 1000u);
     }
-    if (armed || touched || !io.release()) return Result::cleanup; // retain lease, allow explicit stop retry
+    if (armed || touched || !io.release(captureDone && ok && status==Result::ok)) return Result::cleanup; // retain lease, allow explicit stop retry
     p = nullptr;
     return ok ? status : Result::cleanup;
 }
