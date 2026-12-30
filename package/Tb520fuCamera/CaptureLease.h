@@ -16,6 +16,9 @@ struct RailSample {
 struct RailAuthority {
     virtual unsigned acquire(unsigned ppid, unsigned consumers) = 0;
     virtual bool sample(unsigned lease, bool waitForOn, RailSample &out) = 0;
+    // Nonblocking check under TCS2. Must cover the whole transaction,
+    // including rollback after a failed physical observation.
+    virtual bool ownsVote(unsigned lease,unsigned address) const = 0;
     virtual void release(unsigned lease) = 0;
     bool physical(unsigned lease, bool enabled, unsigned &previous) {
         RailSample s{};

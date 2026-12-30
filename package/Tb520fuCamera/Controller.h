@@ -73,7 +73,7 @@ class Controller : public Io {
         return p && (stop || hw.permitted()) && cci.write(sid, reg, v);
     }
     bool receiver(const Profile &, bool arm) final;
-    void startPhy(unsigned base, const Buffer &buffer);
+    bool startPhy(unsigned base, const Buffer &buffer);
     Result waitFrame() final;
     virtual bool identifyPmic() = 0;
 protected:

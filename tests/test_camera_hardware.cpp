@@ -13,7 +13,7 @@ namespace {
 constexpr unsigned sm=0x15000000, cc=0xade0000, rsc=0x17a20000, tcs=rsc+0xd00;
 constexpr unsigned own=tcs+1344, cb=sm+(128+71)*4096, ife=0xaccb000;
 enum Failure { good, privacy, window, db, missingLock, busyTcs, pllTimeout, sourceTimeout,
-               noSupply, noTiming, conflict, noFrame, noIrq, failedRoute, fence, timeout, stolen, releaseBusy, badRoot, badAsid, overrun, wrongDone, layoutDrift, noPixels, shortRow, skippedRow, slotDrift, fault };
+               noSupply, noTiming, conflict, noFrame, noIrq, failedRoute, fence, timeout, stolen, releaseBusy, badRoot, badAsid, overrun, wrongDone, layoutDrift, noPixels, shortRow, skippedRow, slotDrift, preArmDrift, fault };
 
 enum Mode { attachFail, pass, shared, reject, hidden, badVote, irqFault, rxFault, deny, wedged, maskFail, lateIrq, missingDone, lost };
 Mode mode=pass;
@@ -25,6 +25,7 @@ void *context;
 
 struct ModelBus final : Machine, Owner, RailAuthority {
     bool denyRail=false, stuck=false, low=false, powered=false;
+    bool denyRollback=false;
     bool dischargeFailure=false, loseOnDone=false, loseBeforeStart=false;
     unsigned sampleFault=0;
     unsigned generation=0, heldRail=0, samples=0;
@@ -55,6 +56,14 @@ struct ModelBus final : Machine, Owner, RailAuthority {
         if (sampleFault==11) out.lowUv=879999;
         if (sampleFault==12) out.highUv=912001;
         return true;
+    }
+    bool ownsVote(unsigned lease,unsigned address) const override {
+        assert(current && current->locked && !current->shared);
+        return heldRail && lease==heldRail && address==0x400a0 && !(denyRollback && current->powered);
+    }
+    bool ownsRailVote(unsigned address) const override {
+        assert(locked && !shared);
+        return address==0x400a0;
     }
     void release(unsigned lease) override {
         assert(heldRail && lease==heldRail);
@@ -261,6 +270,7 @@ struct ModelBus final : Machine, Owner, RailAuthority {
                 fenced=!regs[a+4];
             }
         }
+        if (a==ife+0x1434 && fail==preArmDrift) regs[sm+0xc44]=69;
         if (a==ife+16) regs[ife+0x7c]=1;
         if (a==ife+0x84) regs[ife+0x7c]&=~v;
         if (a==ife+0xf4) regs[ife+0xec]&=~v;
@@ -516,6 +526,10 @@ static void boardChecks()
     assert(!bad.ready());
     bad=cfg; bad.acl.sid1=0x800;
     assert(!bad.ready());
+    bad=cfg; bad.phyError[2]=4;
+    assert(!bad.ready());
+    bad=cfg; bad.phyBenign[7]=16;
+    assert(!bad.ready());
     bad=cfg; bad.phyBenign[0]=0x100;
     assert(!bad.ready());
     bad=cfg; bad.phyBenign[0]=2;
@@ -697,7 +711,7 @@ static void boardChecks()
     // together. Probe has no PHY or bank authorization even in this model.
     constexpr unsigned baseline=0x60004040;
     b.regs[ife+0x9c]=0;
-    for (unsigned i=0;i<3;++i) for (unsigned step=0;step<8;++step) {
+    for (unsigned i=0;i<3;++i) for (unsigned step=0;step<9;++step) {
         bool probing=step==0;
         auto policy=probing ? BoardPolicy::platform() : BoardPolicy::model(b);
         if (step==1) policy.phyBenign[10]=0x40; // synthetic classification only
@@ -707,6 +721,7 @@ static void boardChecks()
         b.dischargeFailure=step==5;
         b.loseOnDone=step==6;
         b.loseBeforeStart=step==7;
+        b.denyRollback=step==8;
         bus.mm0=baseline;
         bus.integrated=bus.held=true;
         b.mappedReceiver=false;
@@ -750,6 +765,11 @@ static void boardChecks()
             if (step==2) {
                 assert(concrete.errors().unknownPhy[10]==0x40);
                 b.regs[status]=0;
+            }
+            if (step==8) {
+                assert(result==Result::cleanup && bus.vrm && bus.powered && b.heldRail && !bus.releases);
+                assert(sensor.stop()==Result::cleanup && !bus.releases && !hw.data());
+                b.denyRollback=false;
             }
             if (step==6) assert(result==Result::cleanup && !bus.allocations && !hw.data());
             if (step==4 || step==7 || step==2) assert(!bus.polls && !bus.allocations);
@@ -872,6 +892,11 @@ int main()
             assert(bus.releases==2 && bus.enables==2 && hw.data());
         } else {
             assert(result!=Result::ok && !hw.data());
+            if (i==preArmDrift) {
+                assert(!bus.polls && result==Result::cleanup && bus.allocations==2 &&
+                       bus.regs[sm+0xc44]==69 && !bus.regs[ife+0x1400]);
+                bus.regs[sm+0xc44]=71;
+            }
             if (i==layoutDrift) {
                 assert(result==Result::cleanup && bus.allocations==2 && !bus.cpu);
                 bus.regs[sm+0x24]=0x60000050;

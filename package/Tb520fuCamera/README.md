@@ -1,4 +1,4 @@
-# TB520FU 三摄控制（dev，B-176）
+# TB520FU 三摄控制（dev，B-177）
 
 开发验证内核已离线链接相机和只读 IOKit 登记服务。未在实机运行，没有开机探测、采集或应用预览。只支持 HA2437CC 上 Android 相机服务加载的这组三个模组。其他批次不要直接使用。
 
@@ -18,10 +18,10 @@
 
 ## 主机验证
 
-从工作区根运行，选择新的输出目录。第一步需要 B165/dlkm/lib/modules/camera.ko 、本地 CamX、build/PixelOS-1128/vendor_boot.img 与 liblz4.so.1。后两步使用现有 dual 目录的 dev XNU 目标、编译记录和链接归档。
+从工作区根运行，选择新的输出目录。第一步需要 B165/dlkm/lib/modules/ 下的 camera.ko 和 qti-ocp-notifier.ko、本地 CamX、build/PixelOS-1128/vendor_boot.img 与 liblz4.so.1。后两步使用现有 dual 目录的 dev XNU 目标、编译记录和链接归档。
 
 ```bash
-out=build/tb520fu-dev/B176-check
+out=build/tb520fu-dev/B177-check
 bash work/tb520fu/tests/check_camera.sh "$out"
 python3 -B work/tb520fu/tests/build_camera_objects.py "$out"
 python3 -B work/tb520fu/tests/link_camera_kernel.py "$out"
@@ -120,3 +120,10 @@ B-174 的透传假设已由本节替代。对照同 SoC 的 [RDI 格式选择](h
 - BoardPolicy.h 区分全局读取、bank 配置、上下文、原生 TTBR 与 SMR/S2CR 路由写权限。预留和映射时要求相同的两条流槽位，发生变化则拒绝分配。模拟 bank 71 和槽位 16、17 不具有生产授权。参见 [Qualcomm 访问控制说明](https://www.qualcomm.com/content/dam/qcomm-martech/dm-assets/documents/an-introduction-to-access-control-on-qualcomm-snapdragon-platforms.pdf#page=10)。
 - Raw10.h 在每行有效区每隔 64 字节及行尾预置 16 字节标记。匹配目标的 DONE 到达且缓存同步后，若任何标记完整保留则拒帧。抽样可检出模拟空帧、漏行和末行截断，可能漏掉局部缺写或误拒恰好匹配标记的图像。
 - ProbeBlockers=0，PolicyBlockers=0x31，保持 offline。尚缺真实电源反馈与跨投票方独占服务、普通 CSIPHY 事件定义和本机 XPU 授权，未采集真机图像。
+
+## B-177　PHY 事件使能与 RAW10 写入前路由复核（离线）
+
+- 原路径直接释放 PHY 复位，只轮询状态。对照 [SM8650 事件配置](https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8650/blob/oneplus/sm8650_v_15.0.0_oneplus12/vendor/qcom/opensource/camera-kernel/drivers/cam_sensor_module/cam_csiphy/cam_csiphy_core.c#L1153-L1190) 及固定 PixelOS camera.ko，0x15b45c 配置先于 0x15b498 释放复位，数据表 0x75cf8 的最后一项延时为 100 µs。现在预检 0x102c 至 0x1054，拒绝覆盖已有使能。写 11 字后等待并读回，停机时仅关闭本端，关闭失败保留资源供重试。GIC 保持屏蔽，不清除其他端或全局 pending。实际读回能力、停机后 pending 及重复启动仍待验证。使能表只限定可分类范围，普通中断位语义仍未知，未知事件拒帧。
+- qti-ocp-notifier.ko 在 0x488 读取 NVMEM，在 0x7a8 和 0x858 通知调压器。此故障记录无法证明 LDOI2 已放电。ZUXOS XBL 的 17 个 VADC 项只引用 SID 1 和 7。新增 ownsVote，在 TCS2 锁内非阻塞核验该代租约是否持续独占实际资源，丢失授权时不发关断票，保留租约和指示，等待清理重试。仅模型实现仲裁，仍缺真实反馈。
+- XBL 的 NAMEDNODE_Camera 有 16 项指向 Apps SMMU，设备地址宽度 36 位。首项 OutputBase 0x00200800 与 live.dtb 的 SID 0x800、掩码 0x20 对应。Controller.cpp 限制整个载荷落在设备树地址池 [0x100000, 2^36−0x100000) 内。FrameDomain.cpp 在 WM 启动前和轮询中检查两条 SMR/S2CR、上下文启用和故障状态。路由变化则拒绝写入，撤销前再次校验。IORT 不描述本机 bank 的 XPU 许可，模拟 bank 71 不用于生产。
+- 三路离线测试覆盖外部 PHY 占用、使能读回不符、禁用重试、越界地址、写入前路由变化和回滚时投票权丢失。ProbeBlockers=0，PolicyBlockers=0x31，保持 offline，未取得真机帧。

@@ -118,9 +118,13 @@ bool Controller::clock(unsigned index, unsigned hz)
     return poll(gate, powerOn | 1, 1);
 }
 
-void Controller::startPhy(unsigned base, const Buffer &b)
+bool Controller::startPhy(unsigned base, const Buffer &b)
 {
     Port phy{hw, base};
+    // Do not reset a PHY with IRQ enables left by another owner.
+    for (unsigned i=0;i<11;++i)
+        if (phy.get(0x102c+4*i)) return false;
+    phyOn=true;
     phy.put(0x1000, 1);
     hw.waitUs(5);
     phy.put(0x1014, b.laneMask);
@@ -164,8 +168,16 @@ void Controller::startPhy(unsigned base, const Buffer &b)
         phy.put(o+0x60, 0);
         phy.put(o+0x64, 0);
     }
+    // cam_csiphy_config_dev programs the v2.2.0 event enables before
+    // reset release. Keep the SPI masked at the GIC and poll the latches.
+    for (unsigned i=0;i<11;++i)
+        phy.put(0x102c+4*i,BoardPolicy::phyEnable(i));
+    hw.waitUs(100);
+    for (unsigned i=0;i<11;++i)
+        if (phy.get(0x102c+4*i)!=BoardPolicy::phyEnable(i)) return false;
     phy.put(0x1000, 2);
     hw.waitUs(5);
+    return true;
 }
 
 bool Controller::receiver(const Profile &v, bool arm)
@@ -185,6 +197,12 @@ bool Controller::receiver(const Profile &v, bool arm)
             writing = false;
         }
         if (phyOn) {
+            // Quiesce this receiver only. Preserve status until the final
+            // inspection. No global GIC pending clear or peer PHY writes.
+            for (unsigned i=0;i<11;++i) phy.put(0x102c+4*i,0);
+            for (unsigned i=0;i<11;++i)
+                if (phy.get(0x102c+4*i)) { completed=false; return false; }
+            if (completed && hw.faulted()) lateFault=true;
             phy.put(0x1014, 0);
             phy.put(0x1000, 1);
             hw.waitUs(2);
@@ -204,10 +222,9 @@ bool Controller::receiver(const Profile &v, bool arm)
     if (mapped || !hw.route(v.phy, v.mclk) || !hw.mapFrame(stride, v.height(), bytes, b)) return false;
     mapped = true;
     if (v.slot>=3 || b.settle!=BoardPolicy::settle(v.slot) || b.laneMask!=BoardPolicy::lanes(v.slot) ||
-        !b.iova || (b.iova & 255) || b.iova > (1ull<<40)-bytes ||
+        b.iova<0x100000 || (b.iova & 255) || b.iova > (1ull<<36)-0x100000-bytes ||
         b.capacity < bytes || hw.faulted() || (f.get(0x1400) & 1)) return false;
-    startPhy(phy.base, b);
-    phyOn = true;
+    if (!startPhy(phy.base,b)) return false;
     f.put(0x200, 0);
     f.put(0x204, 0);
     f.put(0x84, ~0u);

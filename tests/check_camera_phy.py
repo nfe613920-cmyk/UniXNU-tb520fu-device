@@ -101,18 +101,24 @@ calls = {}
 for pc, info, _ in struct.iter_unpack("<QQq", section(ko, b".rela.text")):
     if info & 0xffffffff != 283:  # R_AARCH64_CALL26
         continue
-    if 0x1546ac <= pc < 0x154830 or 0x158104 <= pc < 0x1581ac or pc in (0x146414, 0x146474):
+    if 0x1546ac <= pc < 0x154830 or 0x158104 <= pc < 0x1581ac or pc in (
+            0x146414, 0x146474, 0x158660, 0x158678, 0x15b45c):
         pos, = struct.unpack_from("<I", sym, (info >> 32)*24)
         calls[pc] = names[pos:names.index(0, pos)]
 require(calls == {0x146414: b"cam_cpas_start", 0x146474: b"cam_soc_util_enable_platform_resource",
                   0x154718: b"cam_print_log", 0x15476c: b"cam_print_log", 0x15478c: b"cam_io_r",
                   0x1547a8: b"cam_io_w_mb", 0x154804: b"cam_print_log",
                   0x158138: b"cam_csiphy_common_status_reg_dump", 0x15814c: b"cam_io_w_mb",
-                  0x15815c: b"cam_io_w_mb", 0x158184: b"cam_print_log"}, "CSIPHY IRQ dispatch")
+                  0x15815c: b"cam_io_w_mb", 0x158184: b"cam_print_log", 0x158660: b"cam_io_w_mb",
+                  0x158678: b"usleep_range_state", 0x15b45c: b"cam_csiphy_config_dev"}, "CSIPHY IRQ dispatch")
+# Local BL from core_cfg to cam_csiphy_release_from_reset_state follows config_dev.
+require(struct.unpack_from("<I", text, 0x15b498)[0] == 0x94000000 | ((0x15ce4c-0x15b498)//4),
+        "PHY reset release order")
 # These enable events, including potentially benign transitions. Never copy
 # these words to the error classifier.
 irq = list(struct.iter_unpack("<4I", data[0x75cf8:0x75da8]))
 require([r[0] for r in irq] == list(range(0x102c, 0x1058, 4)) and
+        [r[2] for r in irq] == [0]*10 + [100] and
         bytes(r[1] for r in irq) == bytes.fromhex("fffffbff7fffffefffffff"), "IRQ enable table")
 require(ro[0x10ef8:0x10efc] == bytes((0, 41, 43, 47)), "D-PHY lane switch")
 rows = struct.iter_unpack("<4I", data[0x75da8:0x76418])
@@ -125,3 +131,18 @@ require(scale == 200000000, "CamX settle scale")
 for count in (20, 26):
     require((scale*count*0xabcc77118461cefd) >> 91 == count, "settle conversion")
 print("CSIPHY v2.2.0 lane, settle, status and 11 IRQ enable words verified. Error meanings unresolved.")
+
+# OCP logs describe fault events. Neither their presence nor their absence
+# qualifies an output-voltage sample or an exclusive VRM vote.
+ocp = verify("build/tb520fu-dev/B165/dlkm/lib/modules/qti-ocp-notifier.ko",
+             "91cbf99a44e0ae3bab7b7ea310d8344d5205aa59ea24eda3568fde6b37458ecd")
+ocp_sym, ocp_names = section(ocp, b".symtab"), section(ocp, b".strtab")
+ocp_calls = {}
+for pc, info, _ in struct.iter_unpack("<QQq", section(ocp, b".rela.text")):
+    if info & 0xffffffff == 283:
+        pos, = struct.unpack_from("<I", ocp_sym, (info >> 32)*24)
+        ocp_calls[pc] = ocp_names[pos:ocp_names.index(0, pos)]
+require(ocp_calls[0x488] == b"nvmem_cell_read" and
+        ocp_calls[0x7a8] == ocp_calls[0x858] == b"regulator_notifier_call_chain",
+        "PixelOS OCP event path")
+print("OCP log read and regulator notifications verified. No physical voltage inferred.")

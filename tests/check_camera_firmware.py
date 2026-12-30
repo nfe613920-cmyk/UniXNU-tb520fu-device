@@ -66,3 +66,36 @@ check(set(children(glink + "/qcom,glink-adc")) ==
 check(children(glink + "/qcom,pmic_glink_debug/spmi@0") == ["qcom,pm8550b-debug@7"],
       "Review GLINK debug bus")
 print("34 VADC and 6 GLINK channels checked. SID 8 exposes die temperature, no named LDOI2 monitor.")
+
+
+def xbl_props(path, *keys):
+    query = [item for key in keys for item in (path, key)]
+    return list(map(int, subprocess.check_output(["fdtget", "-t", "u", "-", *query],
+                                                input=xbl[pos:pos+length]).split()))
+
+
+def xbl_children(path):
+    return subprocess.check_output(["fdtget", "-l", "-", path], input=xbl[pos:pos+length]).decode().split()
+
+
+camera = "/soc/iort/NAMEDNODE_Camera"
+check(xbl_props(camera, "NumberofMappings", "DeviceMemAddressSize") == [16, 36], "Camera IORT")
+root = camera + "/SIDMappings"
+targets = {}
+for name in xbl_children(root):
+    source, num, dest, ref, flags = xbl_props(root + "/" + name, "InputBase", "NumIDs",
+                                             "OutputBase", "OutputReference", "Flags")
+    check(num == 1 and [ref] == xbl_props(node, "phandle") and flags == 0 and source not in targets,
+          "Camera IORT routing")
+    targets[source] = dest
+# The first packed OutputBase agrees with live.dtb. Do not treat other
+# mappings (notably 0x10200808) as camera permissions or extra IFE SIDs.
+ife = "/soc/qcom,cam_smmu/msm_cam_smmu_ife"
+provider, sid, mask = cells(dt, ife, "iommus")
+check(len(targets) == 16 and [provider] == cells(dt, smmu, "phandle") and
+      (sid, mask) == (0x800, 0x20) and targets.get(0x3000000) == (mask << 16 | sid),
+      "Camera SID and mask cross-check")
+boot_adc = "/sw/pmic/adc/vadc/spmi-vadc/vadc_ch_cfg"
+sources = [xbl_props(boot_adc + "/" + child, "adc-sid")[0] for child in xbl_children(boot_adc)]
+check(sorted(sources) == [1] + [7]*16, "Review boot ADC sources")
+print("16 XBL camera mappings, 36-bit address size and IFE 0x800/0x20 verified. Boot ADC uses SID 1/7.")

@@ -128,7 +128,7 @@ bool Hardware::setRail(bool on)
     unsigned check;
     bool ok=false;
     // Recheck immediately before enabling. Never undo another client's vote.
-    if (!on || (readLocked(a[2],check) && !check)) {
+    if (owner.ownsRailVote(addr[5]) && (!on || (readLocked(a[2],check) && !check))) {
         rail=true; // a timed-out request may have reached the VRM
         ok=(on ? sendLocked(a,v,3) : sendLocked(a+2,v+2,1)) &&
            readLocked(a[2],check) && check==unsigned(on);

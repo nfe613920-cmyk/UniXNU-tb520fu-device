@@ -49,6 +49,10 @@ public:
         return token && mm==grant.mmAddress && ldo==grant.ldoAddress;
     }
     unsigned grantedBank() const final { return token && !probe ? grant.bank : ~0u; }
+    bool ownsRailVote(unsigned address) const final {
+        return token && !probe && grant.authority && grant.railLease &&
+               address==grant.ldoAddress && grant.authority->ownsVote(grant.railLease,address);
+    }
     bool physicalRail(bool on) final {
         return token && !probe && grant.authority && grant.railLease &&
                grant.authority->physical(grant.railLease,on,grant.sampleSequence);

@@ -14,6 +14,7 @@ namespace lapis_camera {
 struct Owner {
     virtual bool enter(const Profile &, uint8_t &settle, uint8_t &laneMask) = 0;
     virtual bool resources(unsigned mm, unsigned ldo) = 0;
+    virtual bool ownsRailVote(unsigned address) const = 0;
     virtual bool physicalRail(bool on) = 0;
     virtual unsigned grantedBank() const = 0;
     virtual bool routes(unsigned first,unsigned second) const = 0;
@@ -60,6 +61,7 @@ class FrameDomain {
     unsigned cb = 0, oldActlr = 0, payload = 0;
     bool checkSlots = false, claimed = false, programmed = false, irq = false, exposed = false;
     bool authorized();
+    bool routesIntact();
     bool retire();
 public:
     FrameDomain(Machine &bus, Owner &o) : m(bus), owner(o) {}

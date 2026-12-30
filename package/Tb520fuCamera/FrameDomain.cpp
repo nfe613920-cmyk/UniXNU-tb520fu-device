@@ -70,9 +70,22 @@ bool FrameDomain::authorized()
            rd(&m,0x24)==d.id1 && cb==(d.pages+d.bank)*4096;
 }
 
+bool FrameDomain::routesIntact()
+{
+    if (!d.routed || d.count!=2 || !owner.routes(d.slots[0],d.slots[1])) return false;
+    for (unsigned i=0;i<2;++i) {
+        unsigned off=4*d.slots[i];
+        if (rd(&m,0x800+off)!=(0x80000000u|d.sids[i]) || rd(&m,0xc00+off)!=d.bank)
+            return false;
+    }
+    return true;
+}
+
 bool FrameDomain::fault()
 {
-    return !d.routed || !authorized() || (rd(&m,cb+0x58)&0xc00001feu);
+    // Recheck before WM enable and during polling, not just on unroute.
+    return !authorized() || !routesIntact() || !(rd(&m,cb)&1) ||
+           (rd(&m,cb+0x58)&0xc00001feu);
 }
 
 // Caller holds the global Apps lock. Never release tables on a failed
@@ -82,11 +95,7 @@ bool FrameDomain::retire()
     if (claimed) {
         if (!authorized()) return false;
         if (d.routed) {
-            for (unsigned i=0; i<d.count; ++i) {
-                unsigned off = 4*d.slots[i];
-                if (rd(&m,0x800+off)!=(0x80000000u|d.sids[i]) ||
-                    rd(&m,0xc00+off)!=d.bank) return false;
-            }
+            if (!routesIntact()) return false;
             const sm8550_apps_smmu_io io{&m,rd,wr};
             sm8550_apps_smmu_unroute(&io,&d);
         }

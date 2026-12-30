@@ -7,13 +7,14 @@
 using namespace lapis_camera;
 
 enum Failure { none, busy, powered, gdsc, fabricOff, qch, cciReset, noPmic, rootStuck,
-               gateOff, noRoute, noMap, shortMap, unaligned, wrap, noTiming, wrongTiming, lanes,
-               csidReset, stale, noSof, noEof, noDone, overflow, iommu, wrongTarget, wrongWidth, wrongHeight, lateError, drainFail, releaseFail };
+               gateOff, noRoute, noMap, shortMap, unaligned, wrap, belowPool, abovePool, noTiming, wrongTiming, lanes,
+               foreignPhy, badEnable, csidReset, stale, noSof, noEof, noDone, overflow, iommu, wrongTarget, wrongWidth, wrongHeight, lateError, stuckEnable, drainFail, releaseFail };
 
 struct Sim final : Platform {
     static constexpr unsigned titan = 0xadf32bc, f = 0xaccb000, q = 0xac1305c;
     unsigned slot, cci, root, phy, ticks = 0, edges = 0, rails = 0;
     Failure fail;
+    bool irqWait=false;
     bool held = false, poweredUp = false, high = false, mux = false;
     bool mapped = false, streaming = false, dma = false;
     std::map<unsigned,unsigned> regs;
@@ -22,6 +23,7 @@ struct Sim final : Platform {
     Sim(unsigned s, Failure fault) : slot(s), cci(s==1 ? 0xac16000 : 0xac15000),
         root(s==0 ? 0xadf5000 : s==1 ? 0xadf5054 : 0xadf501c),
         phy(s==0 ? 0xacec000 : s==1 ? 0xace4000 : 0xace6000), fail(fault) {
+        if (fail==foreignPhy) regs[phy+0x103c]=1;
         regs[titan] = fail==powered ? 0x80000000 : 1;
     }
     bool claim(const Profile &p) override {
@@ -72,10 +74,12 @@ struct Sim final : Platform {
         if (fail==noMap) return false;
         mapped = true;
         raw.assign(bytes+1, 0xaa);
-        b = {0x1234567800ull, bytes, uint8_t(slot==2 ? 0x81 : 0xd5), uint8_t(slot==2 ? 20 : 26)};
+        b = {0x0a34567800ull, bytes, uint8_t(slot==2 ? 0x81 : 0xd5), uint8_t(slot==2 ? 20 : 26)};
         if (fail==shortMap) --b.capacity;
         if (fail==unaligned) ++b.iova;
         if (fail==wrap) b.iova = ~255ull;
+        if (fail==belowPool) b.iova=0xfff00;
+        if (fail==abovePool) b.iova=(1ull<<36)-0x100000-bytes+256;
         if (fail==wrongTiming) b.settle=36;
         if (fail==noTiming) b.settle = 0;
         if (fail==lanes) b.laneMask = 0;
@@ -111,6 +115,14 @@ struct Sim final : Platform {
             }
             return;
         }
+        if (a-phy<8192) assert(fail!=foreignPhy);
+        if (a==phy+0x1034 && v && fail==badEnable) return;
+        if (a==phy+0x1048 && !v && fail==stuckEnable) return;
+        if (a==phy+0x1000 && v==2) {
+            constexpr unsigned enables[]={255,255,251,255,127,255,255,239,255,255,255};
+            assert(irqWait && fail!=badEnable);
+            for (unsigned i=0;i<11;++i) assert(regs[phy+0x102c+i*4]==enables[i]);
+        }
         assert(a==titan || a==q || a-root<=24 || a-phy<8192 || a-f<0x2800);
         regs[a]=v;
         if (a==titan) regs[a]=(v&0xfff) | ((v&1 || fail==gdsc) ? 0 : 0x80000000);
@@ -125,7 +137,7 @@ struct Sim final : Platform {
             dma = v;
             if (!dma && fail==lateError) regs[f+0x1264]=1;
             if (dma) {
-                assert(mapped && regs[f+0x1404]==0x12345678 && regs[f+0x500]==0x802b2240);
+                assert(mapped && regs[f+0x1404]==0x0a345678 && regs[f+0x500]==0x802b2240);
                 assert(regs[f+0x510]==0x8008 && regs[f+0x580]==3);
                 assert(regs[f+0x584]==(slot==2 ? (1200u<<16)+1600 : (1560u<<16)+2104));
                 assert(!regs[f+0x1418] && !regs[f+0x1430] && regs[f+0x1434]==1);
@@ -139,6 +151,7 @@ struct Sim final : Platform {
         }
     }
     void waitUs(unsigned us) override {
+        if (us==100 && regs[phy+0x1054]==255 && regs[phy+0x1000]==1) irqWait=true;
         if (!streaming || us!=1000) return;
         assert(dma && mapped && ++ticks<=500);
         assert(regs[f+0x200]==(slot==0 ? 0x532103 : slot==1 ? 0x132103 : 0x200000));
@@ -150,7 +163,7 @@ struct Sim final : Platform {
             for (unsigned x=0; x<(slot==2 ? 2000 : 2630); ++x)
                 raw.at(y*stride+x)=uint8_t(x+y);
         if (fail!=noEof) regs[f+0xec]=8;
-        regs[f+0x1478]=fail==wrongTarget ? 0x12345679 : 0x12345678;
+        regs[f+0x1478]=fail==wrongTarget ? 0x0a345679 : 0x0a345678;
         regs[f+0x588]=(h<<16)|(slot==2 ? 1600 : 2104);
         if (fail==wrongWidth) regs[f+0x588]--;
         if (fail==wrongHeight) regs[f+0x588]+=1<<16;
@@ -186,7 +199,7 @@ int main()
                 assert(sim.raw[last]==uint8_t(s==2 ? 1199+1999 : 1559+2629));
                 assert(sim.raw.back()==0xaa && (s==2 || sim.raw[last+1]==0xaa));
             } else if (i>=lateError) {
-                assert(r==Result::cleanup && sim.held && sim.mapped==(i==drainFail));
+                assert(r==Result::cleanup && sim.held && sim.mapped==(i==drainFail || i==stuckEnable));
                 assert(sensor.capture(s)==Result::busy);
                 sim.fail=none;
                 assert(sensor.stop()==Result::ok);
@@ -194,6 +207,8 @@ int main()
             else if (i>=noSof) assert(r==Result::fault);
             else if (i>=noRoute) assert(r==Result::receiver && !sim.ticks);
             else assert(r==(i==busy ? Result::busy : Result::power));
+            for (unsigned k=0;k<11;++k)
+                assert(sim.regs[sim.phy+0x102c+4*k]==unsigned(i==foreignPhy && k==4));
             assert(!sim.held && !sim.dma && !sim.streaming && !sim.mapped);
         }
     }

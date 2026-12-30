@@ -40,7 +40,7 @@ public:
     bool decoderReady() const {
         unsigned known=0;
         for (unsigned i=0;i<11;++i) {
-            if ((phyError[i]&phyBenign[i]) || ((phyError[i]|phyBenign[i])&~255u)) return false;
+            if ((phyError[i]&phyBenign[i]) || ((phyError[i]|phyBenign[i])&~phyEnable(i))) return false;
             known |= phyError[i];
         }
         return phyVerified && known;
@@ -59,6 +59,10 @@ public:
     }
     // CamX RAW10 mode words 22..25; camera.qcom.so scales by 200000000,
     // cam_csiphy_config_dev divides by the same factor. No combo mode.
+    // IRQ enables, not error masks. No production decoder without evidence.
+    static constexpr unsigned phyEnable(unsigned i) {
+        return i==2 ? 0xfb : i==4 ? 0x7f : i==7 ? 0xef : i<11 ? 0xff : 0;
+    }
     static constexpr uint8_t settle(unsigned i) { return i<2 ? 26 : i==2 ? 20 : 0; }
     static constexpr uint8_t lanes(unsigned i) { return i<2 ? 0xd5 : i==2 ? 0x81 : 0; }
     bool ready(bool capture=true) const {
