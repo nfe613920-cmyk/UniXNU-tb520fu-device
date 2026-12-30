@@ -1,0 +1,143 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Build private sensor tables from the lapis CamX files. No device access."""
+import argparse
+import hashlib
+from pathlib import Path
+import struct
+import subprocess
+
+# Slot, CCI, master, PHY, MCLK, reset GPIO, 7-bit SID, ID register, CamX ID.
+PROFILES = {
+    "lce_gc13a0_main": (0, 0, 0, 4, 0, 7, 0x11, 0x03f0, 0x13a0),
+    "txd_gc13a2_front": (1, 1, 0, 0, 3, 109, 0x39, 0x03f0, 0x13ad),
+    "lce_sc202cs_macro": (2, 0, 1, 1, 1, 15, 0x36, 0x3107, 0xeb52),
+}
+SHA = {
+    "lce_gc13a0_main": "2b0768c3c13e49780f918301941524f7bd4084ab0c96322fab7e087e743eaa6e",
+    "txd_gc13a2_front": "762cbffbf3c3d241da79de59984a13b270d08d4da9a5701035cb47d60bf1c209",
+    "lce_sc202cs_macro": "c21d7cf021046b524f4c411fd3de6f46d2f5e646c18fa0b826e8ac8be2986136",
+}
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def check_tree(dtb):
+    def get(node, prop, kind="u"):
+        s = subprocess.check_output(["fdtget", "-t", kind, dtb, node, prop], text=True)
+        return s.split() if kind == "s" else list(map(int, s.split()))
+
+    pmic = "/soc/qcom,qupv3_1_geni_se@ac0000/i2c@a98000/wl2868c@2F"
+    enable = get(pmic, "en-gpio")
+    require(enable[1:] == [5, 0] and get(pmic, "reg") == [0x2f]
+            and get(pmic, "compatible", "s") == ["qcom,ic_wl2868c"], pmic)
+    for slot, cci, master, phy, clk, reset, *_ in PROFILES.values():
+        base = 0xac15000 + 0x1000 * cci
+        parent = f"/soc/qcom,cci{cci}@{base:x}"
+        node = f"{parent}/qcom,cam-sensor{slot}"
+        addr = 0xace4000 + 0x2000 * phy
+        receiver = f"/soc/qcom,csiphy{phy}@{addr:x}"
+        require(get(parent, "reg") == [base, 4096] and get(receiver, "reg") == [addr, 8192], node)
+        timing = parent + "/qcom,i2c_fast_mode"
+        for prop, value in {"cci-clk-src": 37500000, "hw-tsp": 3, "hw-trdhld": 6,
+                            "hw-tbuf": 62, "hw-thd-sta": 35, "hw-thd-dat": 22,
+                            "hw-tsu-sta": 40, "hw-tsu-sto": 40, "hw-tlow": 56,
+                            "hw-thigh": 38}.items():
+            require(get(timing, prop) == [value], f"{timing} {prop}")
+        for path in (parent, node, receiver):
+            require(get(path, "status", "s") in (["ok"], ["okay"]), path)
+        for prop, expected in {"cell-index": [slot], "cci-master": [master],
+                               "csiphy-sd-index": [phy], "clock-rates": [19200000],
+                               "gpio-reset": [1], "gpios": [enable[0], 100+clk, 0, enable[0], reset, 0]}.items():
+            require(get(node, prop) == expected, f"{node} {prop}")
+
+
+def decode(name, data):
+    # Camera-module schema pinned to these specific QTI Parameter Parser V5 inputs.
+    require(hashlib.sha256(data).hexdigest() == SHA[name], "unrecognized module: " + name)
+    def words(offset, count):
+        return struct.unpack_from(f"<{count}I", data, offset)
+
+    index, length, _, _, _, _, base, size = words(0xb8, 8)
+    require(data.startswith(b"QTI Chromatix Header") and base + size == len(data)-4, name)
+    def obj(key):
+        require(0 < key <= length//16, "object ID")
+        number, off, n, _ = words(index+16*(key-1), 4)
+        require(key == number and off+n <= size and not n%4, "object bounds")
+        return words(base+off, n//4)
+
+    root = words(base, 124)
+    slot, _, _, _, _, _, sid, reg, code = PROFILES[name]
+    require(root[11] == sid*2 and root[14:16] == (reg, code), "sensor identity")
+    width, height = (1600, 1200) if slot == 2 else (2104, 1560)
+    modes = obj(root[67])
+    table = obj(modes[3])
+    require(len(table) == 75*modes[2], "mode count")
+    matches = []
+    for i in range(0, len(table), 75):
+        mode = table[i:i+75]
+        stream = obj(mode[8])
+        if stream[2] == 0x2b and stream[5:8] == (width, height, 10):
+            matches.append(mode)
+    require(len(matches) == 1, "RAW10 preview")
+    mode = matches[0]
+    require(mode[22] == (1 if slot == 2 else 4), "lane count")
+
+    def writes(count, key):
+        rows = obj(key)
+        require(len(rows) == count*10, "register count")
+        for i in range(0, len(rows), 10):
+            r = rows[i:i+10]
+            require(r[0] == 0 and r[3] == 1 and r[5:9] == (2, 1, 0, 1), "unsupported transaction")
+            val, = obj(r[4])
+            delay, = obj(r[9])
+            require(r[2] <= 65535 and val <= 255 and delay <= 100000, "register bounds")
+            yield r[2], val, delay
+
+    init = list(writes(*obj(root[121])[1:]))
+    preview = list(writes(*mode[29:31]))
+    require(not any(reg == 0x100 and val == 1 for reg, val, _ in init+preview), "early stream")
+    on, off = [list(writes(*root[i:i+2])) for i in (104, 106)]
+    require(on[0][:2] == (0x100, 1) and off[0][:2] == (0x100, 128 if slot == 1 else 0), name)
+    result = {}
+    for label, i in (("up", 22), ("down", 24)):
+        rows = obj(root[i+1])
+        require(len(rows) == 3*root[i], "power count")
+        steps = [rows[j:j+3] for j in range(0, len(rows), 3)]
+        for kind, value, ms in steps:
+            require(kind in (0, 8, 13, 14, 15, 16, 17, 18, 19) and ms <= 20, "power type")
+            require(value in ((0, 19200000) if not kind else (0, 1)), "power value")
+        result[label] = steps
+    print(name, width, height, "init", len(init), "preview", len(preview), result)
+    result.update(config=init+preview, start=on, stop=off)
+    return result
+
+
+def generate(directory, dtb):
+    check_tree(dtb)
+    lines = ["// Generated from local lapis camera modules. Do not commit."]
+    for name, (slot, cci, master, phy, clk, reset, sid, reg, code) in PROFILES.items():
+        src = directory / f"com.qti.sensormodule.lapis_{name}.bin"
+        tables = decode(name, src.read_bytes())
+        for label, rows in tables.items():
+            typ = "Power" if label in ("up", "down") else "Write"
+            lines.append(f"static constexpr {typ} {label}{slot}[] = {{")
+            lines.extend("    {%d, %d, %d}," % row for row in rows)
+            lines.append("};")
+        args = [slot, cci, master, phy, clk, reset, sid, reg, code]
+        arrays = ", ".join(f"span({label}{slot})" for label in tables)
+        lines.append(f"static constexpr Profile p{slot} = {{" + ", ".join(map(str, args)) + ", " + arrays + "};")
+    return "\n".join(lines)+"\n"
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("camera_dir", type=Path)
+    parser.add_argument("dtb", type=Path)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    contents = generate(args.camera_dir, args.dtb)
+    with args.output.open("x", encoding="utf-8") as stream:
+        stream.write(contents)
