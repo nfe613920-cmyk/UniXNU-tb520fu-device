@@ -33,6 +33,7 @@ struct Platform {
     // Pin a fresh isolated IFE-only mapping and prepare caches. False owns nothing.
     virtual bool mapFrame(unsigned stride, unsigned height, unsigned bytes, Buffer &) = 0;
     // Include sticky PHY, RX, RDI, VFE and SMMU faults for this session.
+    virtual bool permitted() = 0;
     virtual bool faulted() = 0;
     // Fence DMA, check late faults, sync caches and unmap. On failure keep ownership for retry.
     // Owner may consume the RAW10 bytes only after Sensor::capture returns ok.
@@ -64,10 +65,12 @@ class Controller : public Io {
     bool reset(unsigned pin, bool high) final;
     void delayUs(unsigned us) final { hw.waitUs(us); }
     bool read(uint8_t sid, uint16_t reg, uint8_t *out, unsigned n) final {
-        return p && cci.read(sid, reg, out, n);
+        return p && hw.permitted() && cci.read(sid, reg, out, n);
     }
     bool write(uint8_t sid, uint16_t reg, uint8_t v) final {
-        return p && cci.write(sid, reg, v);
+        // Always permit the stop command during revocation.
+        bool stop = reg==0x100 && (v==0 || v==0x80);
+        return p && (stop || hw.permitted()) && cci.write(sid, reg, v);
     }
     bool receiver(const Profile &, bool arm) final;
     void startPhy(unsigned base, const Buffer &buffer);

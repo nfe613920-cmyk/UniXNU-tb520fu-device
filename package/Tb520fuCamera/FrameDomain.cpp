@@ -116,6 +116,7 @@ bool FrameDomain::detach()
     m.unlock(Shared::smmu);
     if (!ok) return false;
     if (!frame.va) return true;
+    bad |= owner.receiverError();
     m.sync(frame,true);
     exposed = !bad;
     if (bad) discard();

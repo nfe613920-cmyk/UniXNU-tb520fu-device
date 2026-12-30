@@ -2,8 +2,8 @@
 #include "Session.h"
 
 namespace lapis_camera {
-Session::Session(Owner &owner)
-    : hardware(machine,owner), board(hardware), sensor(board) {}
+Session::Session(const Services &services)
+    : owner(machine,services), hardware(machine,owner), board(hardware), sensor(board) {}
 
 Result Session::probe(unsigned slot) { return sensor.probe(slot); }
 

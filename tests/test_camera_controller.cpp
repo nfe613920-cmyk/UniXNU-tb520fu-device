@@ -80,6 +80,7 @@ struct Sim final : Platform {
         if (fail==lanes) b.laneMask = 0;
         return true;
     }
+    bool permitted() override { return held; }
     bool faulted() override { return ticks && fail==iommu; }
     bool drain() override {
         assert(mapped && !dma && !streaming && !regs[phy+0x1014]);

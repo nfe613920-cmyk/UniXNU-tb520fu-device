@@ -40,7 +40,7 @@ bool Controller::acquire(const Profile &v)
 bool Controller::prepare()
 {
     // Require collapsed, unowned Titan. The provider holds GCC and GDSC clocks.
-    if (!hw.powerUp()) return false;
+    if (!hw.permitted() || !hw.powerUp()) return false;
     savedTitan = hw.read32(titan);
     if ((savedTitan & (powerOn | 1)) != 1) return false;
     domain = true;
@@ -48,7 +48,7 @@ bool Controller::prepare()
     if (!poll(titan, powerOn, powerOn) || !hw.fabric(p->cci, 37500000)) return false;
     handshake = true;
     hw.write32(cpas + 0x5c, 1);
-    if (!poll(cpas + 0x60, 1, 1)) return false;
+    if (!poll(cpas + 0x60, 3, 1)) return false;
     unsigned sda = 113 + 4*p->cci + 2*p->master;
     if (!hw.cciPins(sda, sda+1) || !reset(p->reset, false)) return false;
     port.put(0xc04, 0x7fff7ff7);
@@ -63,7 +63,7 @@ bool Controller::prepare()
     port.put(0xc00, 1);
     if (!cci.configureAfterReset(p->master)) return false;
     pmic = true;
-    if (!hw.output(5, true)) return false;
+    if (!hw.permitted() || !hw.output(5, true)) return false;
     hw.waitUs(5000);
     return identifyPmic();
 }
@@ -75,7 +75,7 @@ bool Controller::release(bool keepFrame)
     pmic = false;
     if (handshake) {
         hw.write32(cpas + 0x5c, 0);
-        if (!poll(cpas + 0x60, 1, 0)) return false;
+        if (!poll(cpas + 0x60, 3, 0)) return false;
         handshake = false;
     }
     if (domain) {

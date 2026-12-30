@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-#include "../package/Tb520fuCamera/Hardware.h"
+#include "../package/Tb520fuCamera/ServiceOwner.h"
 #include "CameraCciModel.h"
 #include <map>
 #include <vector>
@@ -12,6 +12,14 @@ constexpr unsigned sm=0x15000000, cc=0xade0000, rsc=0x17a20000, tcs=rsc+0xd00;
 constexpr unsigned own=tcs+1344, cb=sm+(128+71)*4096, ife=0xaccb000;
 enum Failure { good, privacy, window, db, missingLock, busyTcs, pllTimeout, sourceTimeout,
                noSupply, noTiming, conflict, noFrame, noIrq, failedRoute, fence, timeout, stolen, releaseBusy, fault };
+
+enum Mode { attachFail, pass, shared, reject, hidden, badVote, irqFault, rxFault, deny, wedged, maskFail, lateIrq, missingDone, lost };
+Mode mode=pass;
+struct ModelBus;
+ModelBus *current;
+unsigned shown;
+void (*handler)(void *);
+void *context;
 
 struct ModelBus final : Machine, Owner {
     std::map<unsigned,unsigned> regs;
@@ -56,6 +64,7 @@ struct ModelBus final : Machine, Owner {
         assert(!regs[ife+0x1400] && !streaming);
         return fenced=fail!=fence;
     }
+    bool indicated() override { return held; }
     bool receiverError() override { return false; }
     bool open(unsigned a,unsigned) override {
         assert(held && a!=0xf177000 && a!=0xf148000 && a!=0xf149000);
@@ -81,7 +90,8 @@ struct ModelBus final : Machine, Owner {
         const char *names[]={"mxc.lvl","mmcx.lvl","mx.lvl","MM1","MM0","ldoi2"};
         for (unsigned i=0;i<6;++i) if (!strcmp(key,names[i])) {
             r.address=(i<3 ? 0x30000 : i<5 ? 0x50000 : 0x40000)+32*i;
-            r.level_count=2;
+            r.level_count=3;
+            r.levels[2]=320;
             r.levels[1]=256;
             return true;
         }
@@ -152,18 +162,31 @@ struct ModelBus final : Machine, Owner {
         if (a==tcs+8) regs[tcs+4]&=~v;
         if (a==own+0x24 && (v&(1<<24))) {
             assert(locked && !shared && (regs[tcs]&4));
+            if (current && !enables && regs[own+0x38]==0x30000)
+                assert(regs[own+0x3c]==2 && regs[own+0x54]==1);
+            if (current && !enables && regs[own+0x38]==0x50060) {
+                assert(regs[own+0x3c]==0x60100020 && regs[own+0x54]==0x60080040);
+            }
             regs[tcs+4]=4;
             for (unsigned i=0;i<3;++i) regs[own+0x40+24*i]=0x10100;
             if (regs[own+0x38]==0x400a4 && !regs[own+0x3c]) ++releases;
         }
         if (a==cc+4) regs[cc]=(regs[cc]&~0x80000000u)|
             ((v && fail!=pllTimeout) ? 0x80000000 : 0);
-        constexpr unsigned roots[]={0x132d4,0x10034,0x10018,0x1325c,0x131cc,0x131e8,
+        constexpr unsigned roots[]={0x132d4,0x10034,0x10018,0x1325c,0x131a4,0x131cc,0x131e8,
             0x15000,0x1501c,0x15054,0x13238,0x1104c,0x150e4,0x15104,0x15164,0x13000,0x13028};
         for (unsigned off:roots) if (a==cc+off && !(fail==sourceTimeout && off==0x10018))
             v&=~1u;
         if (a==cc+0x132bc) v=(v&0xfff)|((v&1) ? 0 : 0x80000000);
-        if (a==0xac1305c) regs[a+4]=v;
+        if (a==0xac1305c) {
+            assert((regs[cc+0x131bc]&1) && (regs[cc+0x131c8]&1));
+            regs[a+4]=v;
+            if (current && !v && polls) {
+                assert(!streaming && !regs[ife+0x1400] && shown);
+                regs[a+4]=mode==deny ? 2 : mode==wedged ? 1 : 0;
+                fenced=!regs[a+4];
+            }
+        }
         if (a==ife+16) regs[ife+0x7c]=1;
         if (a==ife+0x84) regs[ife+0x7c]&=~v;
         if (a==ife+0xf4) regs[ife+0xec]&=~v;
@@ -179,7 +202,8 @@ struct ModelBus final : Machine, Owner {
         assert(++polls==1 && frame && !cpu);
         frame[0]=123;
         regs[ife+0xec]=24;
-        regs[ife+0x1228]=2;
+        regs[ife+0x1228]=mode==missingDone ? 0 : 2;
+        if (current && mode==irqFault) handler(context);
         if (fail==releaseBusy) regs[own+0x28]=0;
         if (fail==fault) regs[cb+0x58]=2;
         if (fail==stolen) regs[sm+0xc40]=69;
@@ -200,6 +224,105 @@ struct Board final : Controller {
     bool ldo(unsigned,bool) override { return true; }
 };
 }
+extern "C" int armcpu_spi_attach(unsigned id,bool edge,void (*fn)(void *),void *arg,unsigned *,uint64_t *)
+{
+    assert(id==433 && !edge && !handler && current->locked);
+    if (mode==attachFail) return -1;
+    handler=fn;
+    context=arg;
+    current->irqOn=true;
+    return 0;
+}
+extern "C" int armcpu_spi_mask(unsigned id,bool masked)
+{
+    assert(id==433);
+    if (mode==maskFail && masked) return -1;
+    if (mode==lateIrq && masked) {
+        mode=pass;
+        handler(context);
+        mode=lateIrq;
+    }
+    current->irqOn=!masked;
+    return 0;
+}
+
+static void checkService()
+{
+    unsigned previous=0;
+    for (unsigned slot=0;slot<3;++slot) for (unsigned n=0;n<=lost;++n) {
+        mode=Mode(n);
+        if (mode==attachFail && slot) continue;
+        ModelBus bus(slot,good);
+        current=&bus;
+        Services services{
+            &bus,
+            [](void *,unsigned s,Grant &g) {
+                assert(!current->held && current->slot==s);
+                g={{2,0,1,0x60100001,0x60004040},71,36,uint8_t(s==2 ? 0x81 : 0xd5),
+                   true,true,true,true,true};
+                if (mode==shared) g.ldoi2Idle=false;
+                if (mode==badVote) g.other[4]=0xffffffff;
+                return current->held=true;
+            },
+            [](void *) { assert(!shown); current->leave(); },
+            [](void *,unsigned t,const uint32_t *pixels,unsigned width) {
+                assert(t && !shown && !current->opened && width==16);
+                assert(!pixels[0] && pixels[119]==0xff30d158 && pixels[23]==0xff000000);
+                shown=t;
+                return mode!=reject;
+            },
+            [](void *,unsigned t) {
+                assert(t==shown);
+                return mode!=hidden && !(mode==lost && current->polls);
+            },
+            [](void *,unsigned t) {
+                assert(shown==t && !current->opened && !current->irqOn);
+                shown=0;
+            },
+            [](void *,unsigned) { return (mode==rxFault || mode==missingDone) && current->polls; }
+        };
+        ServiceOwner owner(bus,services);
+        Hardware hw(bus,owner);
+        Board board(hw);
+        Sensor sensor(board);
+        auto result=sensor.capture(slot);
+        if (mode==pass) {
+            assert(result==Result::ok && bus.cpu && bus.fenced && hw.data());
+            hw.discard();
+        } else {
+            assert(result!=Result::ok && !hw.data());
+            if (mode>=irqFault) assert(bus.polls==1);
+            if (mode==shared || mode==reject || mode==hidden || mode==badVote)
+                assert(!bus.enables && !bus.polls);
+            if (mode==deny || mode==wedged || mode==maskFail || mode==missingDone) {
+                assert(result==Result::cleanup && shown && shown!=previous);
+                previous=shown;
+                assert(bus.held && bus.allocations==2 && !bus.cpu);
+                ServiceOwner competitor(bus,services);
+                Profile p{};
+                uint8_t a=0,b=0;
+                assert(!competitor.enter(p,a,b));
+                if (mode==missingDone) {
+                    assert(!bus.fenced && bus.regs[0xac13060]==1);
+                    bus.regs[ife+0x1228]=2; // late completion permits cleanup only
+                } else {
+                    bus.regs[0xac13060]=0;
+                    bus.fenced=true;
+                }
+            }
+            if (mode==missingDone) {
+                assert(sensor.stop()==Result::cleanup && !bus.allocations && !hw.data());
+                assert(bus.held && shown);
+            }
+            mode=pass;
+            assert(sensor.stop()==Result::ok && !hw.data());
+        }
+        assert(!bus.held && !bus.allocations && !shown && !bus.irqOn && !bus.locked);
+        current=nullptr;
+    }
+    puts("Service owner: three captures, exclusive lease, privacy, ARC/BCM, IRQ and drain failures passed");
+}
+
 int main()
 {
     for (unsigned slot=0;slot<3;++slot) for (unsigned i=0;i<=fault;++i) {
@@ -235,5 +358,6 @@ int main()
         hw.discard();
         assert(!bus.held && !bus.allocations && !bus.locked);
     }
+    checkService();
     printf("6 captures across 3 hardware models and %u injected resource/DMA failures passed\n",3*fault);
 }

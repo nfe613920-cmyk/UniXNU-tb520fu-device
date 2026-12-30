@@ -2,6 +2,7 @@
 """Build private sensor tables from the lapis CamX files. No device access."""
 import argparse
 import hashlib
+import re
 from pathlib import Path
 import struct
 import subprocess
@@ -35,7 +36,18 @@ def check_tree(dtb):
         path = "/soc/" + device
         require(get(path, "reg")[:2] == [address, length], path)
     require(get("/soc/qcom,ife-lite0@acca000", "status", "s") == ["ok"], "IFE-lite0")
+    require(get("/soc/qcom,ife-lite0@acca000", "compatible", "s") == ["qcom,vfe-lite880"], "IFE version")
+    cpas = "/soc/qcom,cam-cpas@ac13000"
+    require(get(cpas, "clock-names-option", "s")[0] == "cam_icp_clk" and
+            get(cpas, "clock-rates-option")[0] == 400000000, "CPAS ICP clock")
     smmu = "/soc/apps-smmu@15000000"
+    irq = get(smmu, "interrupts")
+    require(get(smmu, "#global-interrupts") == [1] and len(irq) == 291 and
+            irq[3::3] == [0]*96 and irq[5::3] == [4]*96, "SMMU IRQ layout")
+    header = Path(__file__).resolve().parents[1] / "package/Tb520fuIris/Tb520fuIrisInputs.h"
+    bank_ids = header.read_text().split("#define TB520FU_IRIS_CB_INTIDS")[1].split("}")[0]
+    require([int(i) for i in re.findall(r"[0-9]+", bank_ids)] == [i+32 for i in irq[4::3]],
+            "SMMU bank interrupt mismatch")
     ife = "/soc/qcom,cam_smmu/msm_cam_smmu_ife"
     require(get(smmu, "reg")[:2] == [0x15000000, 0x100000], smmu)
     require(get(ife, "iommus") == get(smmu, "phandle") + [0x800, 0x20], "IFE streams")

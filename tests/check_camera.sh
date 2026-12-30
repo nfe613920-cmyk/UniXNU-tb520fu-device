@@ -26,7 +26,7 @@ for unit in "$kit"/ArmSmmu4K{,Context,Program}.c "$src"/../{Tb520fuIris/Sm8550Ap
     objects+=("$obj")
 done
 g++ "${flags[@]}" -I"$kit" "$dev/tests/test_camera_hardware.cpp" \
-    "$src"/{Hardware,FrameDomain,Sensor,Controller}.cpp "${objects[@]}" -o "$out/camera_hardware"
+    "$src"/{Hardware,FrameDomain,Sensor,Controller,ServiceOwner}.cpp "${objects[@]}" -o "$out/camera_hardware"
 "$out/camera_hardware"
 # Negative controls use only the local copies in this run's output directory.
 cp "$dtb" "$out/bad.dtb"
@@ -47,6 +47,14 @@ if python3 -B "$dev/scripts/lapis-camera.py" "$vendor" "$out/bad-smmu.dtb" "$out
     exit 1
 fi
 grep -q 'ValueError: IFE streams' "$out/smmu.err"
+cp "$dtb" "$out/bad-irq.dtb"
+read -ra irqs <<< "$(fdtget -t u "$dtb" /soc/apps-smmu@15000000 interrupts)"
+irqs[217]=0
+fdtput -t u "$out/bad-irq.dtb" /soc/apps-smmu@15000000 interrupts "${irqs[@]}"
+if python3 -B "$dev/scripts/lapis-camera.py" "$vendor" "$out/bad-irq.dtb" "$out/bad.inc" 2>"$out/irq.err"; then
+    exit 1
+fi
+grep -q 'ValueError: SMMU bank interrupt mismatch' "$out/irq.err"
 mkdir "$out/bad"
 touch "$out/bad/com.qti.sensormodule.lapis_lce_gc13a0_main.bin"
 if python3 -B "$dev/scripts/lapis-camera.py" "$out/bad" "$dtb" "$out/bad.inc" 2>"$out/module.err"; then
@@ -54,4 +62,4 @@ if python3 -B "$dev/scripts/lapis-camera.py" "$out/bad" "$dtb" "$out/bad.inc" 2>
 fi
 grep -q 'ValueError: unrecognized module' "$out/module.err"
 test ! -e "$out/bad.inc"
-echo 'Wrong CCI route, IFE aperture, stream mask and unknown CamX input rejected'
+echo 'Wrong CCI route, IFE aperture, stream mask, bank IRQ and unknown CamX input rejected'

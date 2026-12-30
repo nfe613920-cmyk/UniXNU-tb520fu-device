@@ -23,11 +23,15 @@ bool Hardware::allowed(unsigned a) const
 unsigned Hardware::read32(unsigned a)
 {
     if (!allowed(a)) { poisoned=true; return ~0u; }
-    return m.get(a);
+    unsigned value=m.get(a);
+    // Capture the event before Controller acknowledges the W1C status.
+    if (a==0xaccb000+0x1228 && value!=~0u && (value&2)) outstanding=false;
+    return value;
 }
 void Hardware::write32(unsigned a, unsigned v)
 {
     if (!allowed(a)) { poisoned=true; return; }
+    if (a==0xaccb000+0x1400 && (v&1)) outstanding=true;
     m.put(a,v);
 }
 
@@ -132,8 +136,9 @@ bool Hardware::vote(bool on)
 
 bool Hardware::powerUp()
 {
-    if (!p || m.get(rsc)!=0x30200 || m.get(rsc+12)!=0x800c8104) return false;
+    if (!permitted() || m.get(rsc)!=0x30200 || m.get(rsc+12)!=0x800c8104) return false;
     const char *names[]={"mxc.lvl","mmcx.lvl","mx.lvl","MM1","MM0","ldoi2"};
+    unsigned levels[3]{};
     unsigned minimum[5]={0,0,0,0x60080020,0x60080020};
     for (unsigned i=0;i<6;++i) {
         QcomRpmhResource res{};
@@ -141,12 +146,13 @@ bool Hardware::powerUp()
             ((res.address>>16)&7)!=(i<3 ? 3u : i<5 ? 5u : 4u)) return false;
         if (i<3 && (qcom_rpmh_level_index(&res,256,&minimum[i]) ||
                     res.levels[minimum[i]]<256)) return false;
+        if (i<3) levels[i]=res.level_count;
         addr[i]=res.address;
         for (unsigned j=0;j<i;++j) if (addr[j]==addr[i]) return false;
     }
     if (!owner.aggregate(minimum,active,idle)) return false;
     for (unsigned i=0;i<3;++i)
-        if (active[i]<minimum[i] || active[i]<idle[i] || active[i]>=16) return false;
+        if (active[i]<minimum[i] || active[i]<idle[i] || active[i]>=levels[i]) return false;
     for (unsigned i=3;i<5;++i)
         if ((active[i]&0x60000000)!=0x60000000 || (active[i]&0x3fff)<32 ||
             ((active[i]>>14)&0x3fff)<32) return false;
@@ -194,10 +200,11 @@ bool Hardware::pll()
 }
 bool Hardware::fabric(unsigned index, unsigned hz)
 {
-    if (!p || p->cci!=index || hz!=37500000 || !pll()) return false;
+    if (!permitted() || p->cci!=index || hz!=37500000 || !pll()) return false;
     if (!source(0x10034,0x20e) || !source(0x10018,0x203) ||
-        !source(0x1325c,0x203) || !source(0x131cc+index*28,0x21f)) return false;
-    constexpr unsigned gates[]={0x13220,0x132d0,0x1322c,0x13294,0x13290,0x13274,0x13284};
+        !source(0x1325c,0x203) || !source(0x131a4,0x301) || !source(0x131cc+index*28,0x21f)) return false;
+    constexpr unsigned gates[]={0x13220,0x132d0,0x1322c,0x13294,0x13290,0x13274,0x13284,
+                                0x131c8,0x131bc}; // 400 MHz ICP for CPAS Q-channel
     for (auto g:gates) if (!gate(g)) return false;
     unsigned root=mclk(*p);
     return gate(0x131e4+index*28) && !(m.get(root)&3) && !(m.get(root+24)&1) &&
@@ -206,7 +213,7 @@ bool Hardware::fabric(unsigned index, unsigned hz)
 
 bool Hardware::output(unsigned pin, bool high)
 {
-    if (!p || (pin!=5 && pin!=p->reset)) return false;
+    if (!p || (high && !permitted()) || (pin!=5 && pin!=p->reset)) return false;
     unsigned a=gpio(pin), egpio=pin==7 ? 0x1000 : 0;
     return change(a+4,2,high ? 2 : 0) && change(a,0x3ff|egpio,0x200|egpio);
 }
@@ -221,7 +228,7 @@ bool Hardware::cciPins(unsigned data, unsigned clk)
 }
 bool Hardware::route(unsigned n, unsigned clk)
 {
-    if (!p || n!=p->phy || clk!=p->mclk || !settle || lanes!=(p->slot==2 ? 0x81 : 0xd5))
+    if (!permitted() || n!=p->phy || clk!=p->mclk || !settle || lanes!=(p->slot==2 ? 0x81 : 0xd5))
         return false;
     const unsigned a[]={addr[5]+8,addr[5],addr[5]+4}, v[]={7,880,1};
     rail=true;
@@ -237,14 +244,25 @@ bool Hardware::route(unsigned n, unsigned clk)
 }
 bool Hardware::mapFrame(unsigned stride, unsigned height, unsigned bytes, Buffer &b)
 {
-    if (!p || poisoned || !rail || stride!=(p->slot==2 ? 2000u : 2640u) ||
+    if (!p || poisoned || !rail || owner.receiverError() || stride!=(p->slot==2 ? 2000u : 2640u) ||
         height!=p->height() || bytes!=((stride*height+255)&~255u)) return false;
     b={0,0,lanes,settle};
     return dma.attach(bytes,b);
 }
+bool Hardware::drain()
+{
+    // A single WM target is submitted only once. No release based on a
+    // disabled CFG alone, even when the sensor or IRQ path reported an error.
+    for (unsigned i=0; outstanding && i<250; ++i) {
+        unsigned bus=read32(0xaccb000+0x1228);
+        if (bus==~0u) return false;
+        if (outstanding) m.delay(50);
+    }
+    return !outstanding && dma.detach();
+}
 bool Hardware::stopFabric()
 {
-    if (dma.pending() && !dma.detach()) return false;
+    if (dma.pending() && !drain()) return false;
     if (!restore(boundary)) return false;
     if (rail) {
         unsigned a=addr[5]+4, v=0;
@@ -256,8 +274,9 @@ bool Hardware::stopFabric()
 bool Hardware::relinquish(bool keepFrame)
 {
     if (dma.pending() || rail || !restore(0) || (votes && !vote(false))) return false;
-    if (!keepFrame) dma.discard();
     votes=false;
+    if (keepFrame && !permitted()) return false;
+    if (!keepFrame) dma.discard();
     boundary=0;
     m.close();
     owner.leave();

@@ -16,6 +16,7 @@ struct Owner {
     virtual bool aggregate(const uint32_t minimum[5], uint32_t active[5], uint32_t idle[5]) = 0;
     virtual bool bankIrq(unsigned bank, bool install) = 0;
     virtual bool fenceWriters() = 0;
+    virtual bool indicated() = 0;
     virtual bool receiverError() = 0;
     virtual void leave() = 0;
 protected:
@@ -74,6 +75,7 @@ class Hardware final : public Platform {
     struct Change { unsigned addr, mask, old; bool root; } saved[96]{};
     unsigned count = 0, boundary = 0;
     uint32_t addr[6]{}, active[5]{}, idle[5]{};
+    bool outstanding = false;
     bool votes = false, rail = false, poisoned = false;
     bool poll(unsigned a, unsigned mask, unsigned expected);
     bool change(unsigned a, unsigned mask, unsigned value);
@@ -98,8 +100,9 @@ class Hardware final : public Platform {
     bool fabric(unsigned cci, unsigned hz) final;
     bool route(unsigned phy, unsigned mclk) final;
     bool mapFrame(unsigned stride, unsigned height, unsigned bytes, Buffer &) final;
+    bool permitted() final { return p && !poisoned && owner.indicated(); }
     bool faulted() final { return poisoned || dma.fault() || owner.receiverError(); }
-    bool drain() final { return dma.detach(); }
+    bool drain() final;
 public:
     Hardware(Machine &bus, Owner &o) : m(bus), owner(o), dma(bus,o) {}
     // Call only after capture returned ok. Pointer valid until discard().

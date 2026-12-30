@@ -19,7 +19,7 @@ cpp = json.loads(record.read_text().strip().rstrip(","))
 includes = [out, dev.parent / "dev/kits/ArmSmmu4K", dev / "package", tree / "build/storage-abi/include",
             tree / ".cache/xnu-work/osfmk", tree / ".cache/xnu-work/libkern"]
 objects = []
-for name in ("Sensor", "Controller", "BoardIo", "Hardware", "FrameDomain", "XnuMachine", "Session"):
+for name in ("Sensor", "Controller", "BoardIo", "Hardware", "FrameDomain", "XnuMachine", "ServiceOwner", "Session"):
     source = dev / "package/Tb520fuCamera" / (name + ".cpp")
     obj = out / (name + ".o")
     cmd = helper["compile_command"](cpp, source, obj, includes,
