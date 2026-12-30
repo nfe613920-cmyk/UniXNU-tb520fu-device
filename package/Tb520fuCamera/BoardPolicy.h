@@ -7,33 +7,73 @@ namespace lapis_camera {
 // No boot arguments, registry properties or client-provided masks are trusted.
 class BoardPolicy final {
     friend class BoardServices;
-    // Display and receiver are acquired at run time. No safe baseline
-    // for LDOI2/MM0 or bank ACL can be inferred from an idle controller.
-    unsigned mm0=0, bank=~0u, missing=rails|bandwidth|phyDecode|bankAccess;
-    unsigned phyError[11]{};
     BoardPolicy() = default;
+#if defined(LAPIS_CAMERA_TEST) && !defined(KERNEL) && !defined(__APPLE__)
+public:
+#endif
+    // Only a trusted, boot-local owner can supply these records. Unknown
+    // is distinct from an explicit off state or a zero bandwidth vote.
+    struct {
+        unsigned drv, address, word;
+        bool original;
+    } mm{};
+    struct {
+        unsigned address;
+        bool exclusive, voteOff, outputOff;
+    } ldo{};
+    struct {
+        unsigned id1, context, sid0, sid1;
+        bool apssContextRW, ttbr0RW64, ttbr1RW64;
+    } acl{};
+    unsigned bank=~0u, unavailable=0;
+    unsigned phyError[11]{}, phyBenign[11]{};
+    bool phyVerified=false;
+    bool bankAllowed() const {
+        unsigned banks=acl.id1&255, pages=1u<<(((acl.id1>>28)&7)+1);
+        return !(acl.id1>>31) && banks<=128 && pages>=banks &&
+               bank>=5 && bank<96 && bank+8<banks && bank>=((acl.id1>>16)&255) &&
+               acl.context==0x15000000+(pages+bank)*4096 &&
+               acl.sid0==0x800 && acl.sid1==0x820 && acl.apssContextRW &&
+               acl.ttbr0RW64 && acl.ttbr1RW64;
+    }
+    bool decoderReady() const {
+        unsigned known=0;
+        for (unsigned i=0;i<11;++i) {
+            if (phyError[i]&phyBenign[i]) return false;
+            known |= phyError[i];
+        }
+        return phyVerified && known;
+    }
 public:
     enum : unsigned { rails=1, bandwidth=2, receiver=4, display=8,
                       phyDecode=16, bankAccess=32, all=63 };
     static BoardPolicy platform() { return BoardPolicy(); }
-    unsigned blockers() const { return missing; }
+    unsigned blockers(bool capture=true) const {
+        unsigned missing=unavailable;
+        if (!mm.original || mm.drv!=2 || (mm.address>>16)!=5 ||
+            (mm.word&0xd0000000u)!=0x40000000u ||
+            ((mm.word&0xfffffff) && !(mm.word&0x20000000))) missing|=bandwidth;
+        if (!capture) return missing&(bandwidth|receiver|display);
+        if ((ldo.address>>16)!=4 || !ldo.exclusive || !ldo.voteOff || !ldo.outputOff) missing|=rails;
+        if (!bankAllowed()) missing|=bankAccess;
+        if (!decoderReady()) missing|=phyDecode;
+        return missing;
+    }
     // CamX RAW10 mode words 22..25; camera.qcom.so scales by 200000000,
     // cam_csiphy_config_dev divides by the same factor. No combo mode.
     static constexpr uint8_t settle(unsigned i) { return i<2 ? 26 : i==2 ? 20 : 0; }
     static constexpr uint8_t lanes(unsigned i) { return i<2 ? 0xd5 : i==2 ? 0x81 : 0; }
     bool ready(bool capture=true) const {
-        // A CCI identity read never arms a PHY or touches a context bank.
-        if ((missing & (capture ? all : (rails|bandwidth|display|receiver))) || (mm0&0xd0000000u)!=0x40000000u ||
-            ((mm0&0xfffffff) && !(mm0&0x20000000))) return false;
-        unsigned known=0;
-        for (unsigned mask:phyError) known|=mask;
-        return !capture || (known!=0 && bank>=5 && bank<96);
+        return !blockers(capture);
     }
 #if defined(LAPIS_CAMERA_TEST) && !defined(KERNEL) && !defined(__APPLE__)
     static BoardPolicy model(unsigned blocked=0, unsigned mask=2, unsigned vote=0x40000000, unsigned grantedBank=71) {
         BoardPolicy p;
-        p.missing=blocked;
-        p.mm0=vote;
+        p.unavailable=blocked;
+        p.mm={2,0x50080,vote,true};
+        p.ldo={0x400a0,true,true,true};
+        p.acl={0x60000050,0x150c7000,0x800,0x820,true,true,true};
+        p.phyVerified=true;
         p.bank=grantedBank;
         p.phyError[0]=mask;
         return p;

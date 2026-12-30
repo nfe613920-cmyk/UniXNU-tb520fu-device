@@ -146,7 +146,7 @@ bool Hardware::powerUp()
     const char *names[]={"mxc.lvl","mmcx.lvl","mx.lvl","MM1","MM0","ldoi2"};
     unsigned levels[3]{};
     unsigned minimum[5]={0,0,0,0x60080020,0x60080020};
-    for (unsigned i=0;i<6;++i) {
+    for (unsigned i=0;i<(settle ? 6u : 5u);++i) {
         QcomRpmhResource res{};
         if (!m.lookup(names[i],res) || !res.address ||
             ((res.address>>16)&7)!=(i<3 ? 3u : i<5 ? 5u : 4u)) return false;
@@ -156,7 +156,7 @@ bool Hardware::powerUp()
         addr[i]=res.address;
         for (unsigned j=0;j<i;++j) if (addr[j]==addr[i]) return false;
     }
-    if (!owner.aggregate(minimum,active,idle)) return false;
+    if (!owner.resources(addr[4],settle ? addr[5] : 0) || !owner.aggregate(minimum,active,idle)) return false;
     for (unsigned i=0;i<3;++i)
         if (active[i]<minimum[i] || active[i]<idle[i] || active[i]>=levels[i]) return false;
     for (unsigned i=3;i<5;++i)

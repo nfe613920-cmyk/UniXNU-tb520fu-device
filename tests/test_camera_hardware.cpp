@@ -54,6 +54,8 @@ struct ModelBus final : Machine, Owner {
         assert(!regs[0xf105004] && !regs[cc+0x132ec] && !regs[0xac131e0]);
         held=false;
     }
+    bool resources(unsigned mm,unsigned ldo) override { return mm==0x50080 && (!ldo || ldo==0x400a0); }
+    bool geometry(unsigned id1) override { return id1==0x60000050; }
     bool aggregate(const unsigned *v,unsigned *active,unsigned *idle) override {
         for (unsigned i=0;i<5;++i) { active[i]=v[i]; idle[i]=i<3 ? 0 : 0x40000000; }
         return fail!=noSupply;
@@ -273,7 +275,7 @@ static void checkService()
             [](void *,unsigned s,Grant &g) {
                 assert(!current->held && current->slot==s);
                 g={{2,0,1,0x60100001,0x60004040},71,BoardPolicy::settle(s),BoardPolicy::lanes(s),
-                   true,true,true,true,true};
+                   true,true,true,true,true,false,0x50080,0x400a0,0x60000050};
                 if (mode==shared) g.ldoi2Idle=false;
                 if (mode==badVote) g.other[4]=0xffffffff;
                 return current->held=true;
@@ -377,6 +379,27 @@ static void boardChecks()
         assert(!BoardPolicy::model(bit).ready());
     assert(!BoardPolicy::model(0,2,0xffffffff).ready());
     assert(!BoardPolicy::model(0,2,0x40000001).ready());
+    auto bad=cfg;
+    bad.mm.drv=1;
+    assert(!bad.ready(false));
+    bad=cfg; bad.mm.original=false;
+    assert(!bad.ready(false));
+    for (auto field:{&cfg.ldo.outputOff,&cfg.ldo.voteOff,&cfg.ldo.exclusive,
+                     &cfg.acl.apssContextRW,&cfg.acl.ttbr0RW64,&cfg.acl.ttbr1RW64,&cfg.phyVerified}) {
+        *field=false;
+        assert(!cfg.ready() && cfg.ready(false));
+        *field=true;
+    }
+    bad=cfg; bad.acl.context+=4096;
+    assert(!bad.ready());
+    bad=cfg; bad.acl.sid1=0x800;
+    assert(!bad.ready());
+    bad=cfg; bad.phyBenign[0]=2;
+    assert(!bad.ready());
+    bad=cfg; bad.acl.id1=0x6000004f; // bank 71 now in reserved top eight
+    assert(!bad.ready());
+    bad=cfg; bad.acl.id1=0x60480050; // bank 71 below stage-1 range
+    assert(!bad.ready());
     BoardServices board(b,cfg);
     auto s=board.callbacks();
     unsigned dot[256]={};
@@ -422,6 +445,14 @@ static void boardChecks()
     b.regs[cb]=1;
     assert(!s.reserve(s.cookie,0,g) && lapis_camera_reserved_bank()==~0u);
     b.regs[cb]=0;
+    for (unsigned which=0;which<3;++which) {
+        bad=cfg;
+        if (!which) bad.mm.address+=32;
+        if (which==1) bad.ldo.address+=32;
+        if (which==2) bad.acl.id1++;
+        BoardServices mismatch(b,bad);
+        assert(!mismatch.callbacks().reserve(&mismatch,0,g) && !b.opened);
+    }
     assert(s.reserve(s.cookie,0,g) && g.bank==71 && lapis_camera_reserved_bank()==71);
     assert(!lapis_camera_writer_enter());
     BoardServices competitor(b,cfg);
@@ -487,6 +518,9 @@ static void boardChecks()
     uint8_t settle=0, lanes=0;
     b.regs[ife+0x9c]=1<<19; // stale status from before receiver reset
     assert(owner.enter(profile,settle,lanes));
+    assert(owner.geometry(0x60000050) && !owner.geometry(0x60000051));
+    assert(owner.resources(0x50080,0x400a0) && !owner.resources(0x50060,0x400a0) &&
+           !owner.resources(0x50080,0x40080));
     assert(!owner.receiverError() && !board.errors().rx);
     b.regs[ife+0x9c]=0;
     owner.receiverArmed();
@@ -501,8 +535,10 @@ static void boardChecks()
     b.regs[ife+0x9c]=0;
     for (unsigned i=0;i<3;++i) for (unsigned step=0;step<4;++step) {
         bool probing=step==0;
-        auto policy=BoardPolicy::model(probing ? BoardPolicy::phyDecode|BoardPolicy::bankAccess : 0,
+        auto policy=BoardPolicy::model(probing ? BoardPolicy::rails|BoardPolicy::phyDecode|BoardPolicy::bankAccess : 0,
                                        probing ? 0 : 2,baseline);
+        if (probing) policy.ldo={};
+        if (step==1) policy.phyBenign[10]=0x40; // synthetic classification only
         assert(policy.ready(false) && policy.ready()!=probing);
         ModelBus bus(i,step==3 ? releaseBusy : good);
         bus.integrated=bus.held=true;
@@ -516,13 +552,15 @@ static void boardChecks()
         Board controller(hw);
         Sensor sensor(controller);
         unsigned status=(i==0 ? 0xacec000 : i==1 ? 0xace4000 : 0xace6000)+0x10b0+40;
-        if (step==2) b.regs[status]=0x40;
+        if (step==1 || step==2) b.regs[status]=0x40;
         auto result=probing ? sensor.probe(i) : sensor.capture(i);
         if (probing) {
             assert(result==Result::ok && !bus.mappedReceiver && !b.mappedReceiver);
             assert(!bus.allocations && !bus.polls && !bus.releases);
         } else if (step==1) {
             assert(result==Result::ok && bus.cpu && bus.polls==1 && hw.data());
+            assert(concrete.errors().phy[10]==0x40 && !concrete.errors().unknownPhy[10]);
+            b.regs[status]=0;
             assert(*static_cast<const uint8_t *>(hw.data())==123);
             hw.discard();
         } else {

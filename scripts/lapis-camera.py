@@ -60,6 +60,15 @@ def check_tree(dtb):
     require(get("/soc/interrupt-controller@17100000", "reg")[:2] == [0x17100000, 0x10000], "GICD")
     for node, spi in (("csid-lite0", 605), ("ife-lite0", 606)):
         require(get(f"/soc/qcom,{node}@acca000", "interrupts") == [0, spi, 1], "receiver SPI")
+    require(get(ife, "cam-smmu-label", "s") == ["ife", "sfe"] and
+            get(smmu, "qcom,handoff-smrs") == [0x1c00, 2], "SMMU handoff")
+    drv = "/soc/rsc@17a00000/drv@2"
+    noc = "/soc/interconnect@1780000"
+    voters = get(noc, "qcom,bcm-voters")
+    require(get(drv, "qcom,drv-id") == [2] and get(drv, "qcom,tcs-offset") == [0xd00] and
+            get(noc, "qcom,bcm-voter-names", "s") == ["hlos", "disp", "cam_ife_0", "cam_ife_1", "cam_ife_2"]
+            and len(voters) == len(set(voters)) == 5 and
+            voters[:1] == get(drv + "/bcm_voter", "phandle"), "MM0 voter routing")
     supplies = {}
     for index, volts, prop in ((2, 880000, "csi-vdd-0p9-supply"), (3, 1200000, "csi-vdd-1p2-supply")):
         rail = f"/soc/rsc@17a00000/drv@2/rpmh-regulator-ldoi{index}"
@@ -67,6 +76,12 @@ def check_tree(dtb):
         require(get(rail, "qcom,resource-name", "s") == [f"ldoi{index}"], rail)
         require(get(child, "regulator-min-microvolt") == [volts], child)
         supplies[prop] = get(child, "phandle")
+        if index == 2:
+            require(get(child, "regulator-name", "s") == ["pm_v8_l2"] and
+                    get(child, "regulator-max-microvolt") == [912000] and
+                    get(child, "qcom,init-voltage") == [volts] and get(child, "qcom,set") == [3] and
+                    get("/soc/regulator-ocp-notifier", "periph-8c2-supply") == supplies[prop],
+                    "LDOI2 constraints")
     pmic = "/soc/qcom,qupv3_1_geni_se@ac0000/i2c@a98000/wl2868c@2F"
     enable = get(pmic, "en-gpio")
     require(enable[1:] == [5, 0] and get(pmic, "reg") == [0x2f]

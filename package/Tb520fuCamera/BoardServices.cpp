@@ -109,8 +109,8 @@ bool BoardServices::acquire(unsigned index,Grant &g)
     constexpr unsigned own=rsc+0xd00+1344;
     bool available=m.get(rsc)==0x30200 && m.get(rsc+12)==0x800c8104 &&
         m.get(own+0x28)==1 && !m.get(own+0x24) && !m.get(own+0x2c) &&
-        !(m.get(rsc+0xd04)&4) && m.lookup("MM0",mm) && (mm.address>>16&7)==5 &&
-        m.lookup("ldoi2",ldo) && (ldo.address>>16&7)==4 && usbReady();
+        !(m.get(rsc+0xd04)&4) && m.lookup("MM0",mm) && mm.address==policy.mm.address &&
+        (probe || (m.lookup("ldoi2",ldo) && ldo.address==policy.ldo.address)) && usbReady();
     mx=lapis_gpu_mx_plus_one();
     arc=lapis_iris_arc_pair();
     m.unlock(Shared::rpmh);
@@ -120,8 +120,8 @@ bool BoardServices::acquire(unsigned index,Grant &g)
     report={};
     report.slot=index;
     if (probe) {
-        g={{arc&255,(arc>>8)&255,mx-1,0x60000001,policy.mm0},~0u,0,0,
-           true,false,true,true,false,true};
+        g={{arc&255,(arc>>8)&255,mx-1,0x60000001,policy.mm.word},~0u,0,0,
+           true,false,true,true,false,true,mm.address,0,0};
         return true;
     }
     if (!m.open(ife,0x2800) || !m.open(phy(index),8192) ||
@@ -134,14 +134,16 @@ bool BoardServices::acquire(unsigned index,Grant &g)
     unsigned previous=lapis_camera_reserved_bank();
     if (previous==~0u) __atomic_store_n(&reserved,policy.bank,__ATOMIC_RELEASE);
     bool ok=lapis_camera_reserved_bank()==policy.bank &&
+            m.get(SM8550_APPS_SMMU_BASE+0x24)==policy.acl.id1 &&
             !sm8550_apps_smmu_pick(&io,streams,2,&d) && d.bank==policy.bank;
     if (!ok && previous==~0u) __atomic_store_n(&reserved,~0u,__ATOMIC_RELEASE);
     // ArmCpu retains the callback until shutdown. Keep the bank out of peer
     // candidate lists even after the context and all mapping slots are free.
     m.unlock(Shared::smmu);
     if (!ok) return false;
-    g={{arc&255,(arc>>8)&255,mx-1,0x60000001,policy.mm0},d.bank,
-       policy.settle(index),policy.lanes(index),true,true,true,true,true};
+    g={{arc&255,(arc>>8)&255,mx-1,0x60000001,policy.mm.word},d.bank,
+       policy.settle(index),policy.lanes(index),true,true,true,true,true,false,
+       mm.address,ldo.address,policy.acl.id1};
     return true;
 }
 
@@ -216,7 +218,7 @@ bool BoardServices::inspect(unsigned index)
         report.phy[i] |= v;
         // Unknown transitions are not classified as PHY errors. Withhold
         // the frame until a per-bit decoder proves they are benign.
-        report.unknownPhy[i] |= v & ~policy.phyError[i];
+        report.unknownPhy[i] |= v & ~(policy.phyError[i]|policy.phyBenign[i]);
         report.fault |= report.unknownPhy[i] || (v&policy.phyError[i]);
     }
     return report.fault;

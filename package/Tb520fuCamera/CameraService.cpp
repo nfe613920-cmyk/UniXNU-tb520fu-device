@@ -18,6 +18,7 @@ bool Tb520fuCameraService::start(IOService *provider)
     auto policy=lapis_camera::BoardPolicy::platform();
     setName("TB520FUCamera");
     if (!setProperty("CaptureEnabled",kOSBooleanFalse) ||
+        !setProperty("ProbeBlockers",policy.blockers(false),32) ||
         !setProperty("PolicyBlockers",policy.blockers(),32) ||
         !setProperty("CameraSlots",3,32) ||
         !setProperty("CameraState","offline")) {

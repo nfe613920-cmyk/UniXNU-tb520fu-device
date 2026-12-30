@@ -11,6 +11,7 @@ struct Grant {
     uint8_t settle, lanes;
     bool exclusive, ldoi2Idle, ldoi3Ready, irqsQuiesced, dedicatedBank;
     bool probeOnly=false;
+    unsigned mmAddress=0, ldoAddress=0, layout=0;
 };
 
 // Synchronous service callbacks, never called in interrupt context. Visible
@@ -40,6 +41,12 @@ public:
     ServiceOwner &operator=(const ServiceOwner &)=delete;
     void setProbe(bool value) { if (!token) probe=value; }
     bool enter(const Profile &, uint8_t &, uint8_t &) final;
+    bool resources(unsigned mm, unsigned ldo) final {
+        return token && mm==grant.mmAddress && ldo==grant.ldoAddress;
+    }
+    bool geometry(unsigned id1) final {
+        return token && !probe && id1 && id1==grant.layout;
+    }
     bool aggregate(const uint32_t minimum[5], uint32_t active[5], uint32_t idle[5]) final;
     bool bankIrq(unsigned bank, bool install) final;
     bool fenceWriters() final;

@@ -13,6 +13,8 @@ namespace lapis_camera {
 // LDOI2 must be exclusively available and initially off.
 struct Owner {
     virtual bool enter(const Profile &, uint8_t &settle, uint8_t &laneMask) = 0;
+    virtual bool resources(unsigned mm, unsigned ldo) = 0;
+    virtual bool geometry(unsigned id1) = 0;
     virtual bool aggregate(const uint32_t minimum[5], uint32_t active[5], uint32_t idle[5]) = 0;
     virtual bool bankIrq(unsigned bank, bool install) = 0;
     virtual bool fenceWriters() = 0;

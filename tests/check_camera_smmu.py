@@ -11,7 +11,8 @@ def check(condition, message):
         raise SystemExit(message)
 
 
-def module():
+def modules():
+    result = {}
     image = Path("build/PixelOS-1128/vendor_boot.img").read_bytes()
     check(hashlib.sha256(image).hexdigest() ==
           "f5ae604b0d21ad2b9c99f83018add5c394c6053237fc34393366972698ec7944", "Unknown vendor_boot")
@@ -36,13 +37,32 @@ def module():
         length = int(data[pos+94:pos+102], 16)
         name = data[pos+110:pos+109+length]
         pos = (pos+110+length+3) & ~3
-        if name == b"lib/modules/arm_smmu.ko":
-            return data[pos:pos+size]
+        if name in (b"lib/modules/arm_smmu.ko", b"lib/modules/rpmh-regulator.ko",
+                    b"lib/modules/qnoc-pineapple.ko"):
+            result[bytes(name).split(b"/")[-1]] = data[pos:pos+size]
+            if len(result) == 3:
+                return result
         pos += size
-    raise SystemExit("No arm_smmu.ko")
+    raise SystemExit("Missing SMMU, RPMh or NoC module")
 
 
-ko = module()
+images = modules()
+rpmh = images[b"rpmh-regulator.ko"]
+check(hashlib.sha256(rpmh).hexdigest() ==
+      "44185cad5ccbf4bec67e6da43526d7751841e0f04844805562f52fe57cbbd68e", "Unexpected RPMh")
+# rpmh_regulator_is_enabled after rdev_get_drvdata: LDR W8,[X0,#0x158], CMP, CSET.
+check(struct.unpack_from("<3I", rpmh, 0x1398+0x21c8) ==
+      (0xb9415808, 0x7100011f, 0x1a9f07e0), "Regulator cache access")
+noc = images[b"qnoc-pineapple.ko"]
+check(hashlib.sha256(noc).hexdigest() ==
+      "838e92e68b8f553d8e474ef66aac1ce53c094142866d488a0f5f44cbc716b7f1", "Unexpected NoC")
+# Pinned .rela.data, bcm_mm0*.nodes[0] -> qns_mem_noc_hf* in voter order.
+nodes = {off: target for off, info, target in struct.iter_unpack("<QQq", noc[0x60e10:0x66dc8])
+         if info == 0x18900000101}
+check([nodes.get(bcm+0xb0) for bcm in (0x4bab0, 0x4bc58, 0x4bd10, 0x4be98, 0x4c020)] ==
+      [0x49a08, 0x49f30, 0x4a610, 0x4aea8, 0x4b740], "MM0 voter nodes")
+print("RPMh cached enable and five MM0 nodes verified. Boot rail state and APSS vote unknown.")
+ko = images[b"arm_smmu.ko"]
 check(hashlib.sha256(ko).hexdigest() ==
       "f7a63e54f2a01e8438aa917ec4ef5d2df762b370885815648eeb660f8f072531", "Unexpected arm_smmu")
 # Pinned .text and .rodata offsets from llvm-readelf -S. The normal V500

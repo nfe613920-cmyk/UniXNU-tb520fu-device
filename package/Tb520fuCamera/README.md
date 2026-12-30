@@ -76,3 +76,12 @@ BoardCamera 用独立 XnuMachine 保持指示与诊断窗口，直至 Session �
 - tests/check_camera_smmu.py 只读解析固定哈希的 vendor_boot 和 arm_smmu.ko。qsmmuv500_impl 的前四项无覆盖，普通路径在 0x16bc/0x16f8、0x78b0/0x7900 使用 writeq_relaxed/readq_relaxed。只接受策略指定的单个 bank，禁止择其他 bank 重试。此证据没有给出 XNU 在目标 bank 的 XPU 授权。
 - camera.ko 的 cam_csiphy_irq 调用 cam_csiphy_common_status_reg_dump，再进行应答。11 个使能字没有给出事件分类。ReceiverReport.unknownPhy 单独保留未经解释的状态，出现任何未知位均丢弃帧。正常事件也可能被拒绝。
 - 当前 PolicyBlockers=0x33，显示和接收端改为每次申请检查。电源、MM0、PHY 语义和 bank 权限仍缺，生产策略禁止探测及采集。IOKit 仅作离线登记。主机联合测试使用模拟 MMIO、PMIC 与事件，不代表采到真实图像。
+
+## B-172　板级凭据校验（仅离线）
+
+- 量产 BoardPolicy::platform() 没有可信的本次启动记录，继续拒绝。ProbeBlockers=0x02 表示 CCI 身份探测缺 APSS MM0 原票，运行时仍检查显示、共享电源和中断。探测不解析 LDOI2，不启用 CSI。PolicyBlockers=0x33 表示采集还缺 LDOI2、PHY 分类和 XPU 许可。只有非内核、非 Apple 主机测试能注入模拟凭据。
+- live.dtb 的 pm_v8_l2 初始电压 880000 µV、上限 912000 µV、set=3 和过流通知绑定只描述配置。PixelOS rpmh-regulator.ko 的 rpmh_regulator_is_enabled 在 0x21c8 读取驱动缓存。采集要求独占、APSS 关闭投票及实际输出关闭三项证明，不能从电压或缓存推断。
+- qnoc-pineapple.ko 的五个 bcm_mm0 节点分别关联 HLOS、显示及三路 IFE 的 qns_mem_noc_hf。必须由受信任的投票管理方在相机投票前保存 DRV-2 的原始 MM0 命令并在租约内保持有效。TCS 空闲和其他投票方不能提供原票。申请与上电分别核对 CMD DB 地址。
+- camera.ko 的 cam_csiphy_irq 调用状态转储和应答。11 个 IRQ 使能字没有提供逐位错误语义。策略区分正常、错误与未分类事件，掩码冲突拒绝申请，未知事件和错误都拒帧。主机中的分类只用于测试。
+- SMMU handoff-smrs 为 0x1c00/2，IFE/SFE 对应 0x800/0x820。校验授权的 ID1、上下文物理地址、SID、APSS 上下文读写和 TTBR0/1 原生 64 位读写许可。申请与 DMA 映射前均复核 ID1。模拟 bank 71 仅为测试值。实际授权须来自平台 XPU 配置或可信交接，不能用空闲 bank、IRQ 数量或访问试探替代。
+- 沿用 B-171 的三步测试，输出到新的 build/tb520fu-dev/B172/final。增加设备树篡改拒绝、权限缺失、资源错配及相同模拟事件在不同分类下的交帧检查。未接通量产凭据来源、设备探测或预览。

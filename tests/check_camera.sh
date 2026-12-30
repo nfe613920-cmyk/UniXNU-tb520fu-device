@@ -64,6 +64,23 @@ if python3 -B "$dev/scripts/lapis-camera.py" "$vendor" "$out/bad-irq.dtb" "$out/
     exit 1
 fi
 grep -q 'ValueError: SMMU bank interrupt mismatch' "$out/irq.err"
+for case in mm0 ldoi2 handoff; do
+    bad="$out/bad-$case.dtb"
+    cp "$dtb" "$bad"
+    case "$case" in
+        mm0) fdtput -t x "$bad" /soc/interconnect@1780000 qcom,bcm-voters 28 25 29 2a 2b
+             reason="MM0 voter routing" ;;
+        ldoi2) fdtput -t u "$bad" /soc/rsc@17a00000/drv@2/rpmh-regulator-ldoi2/regulator-pm-v8-l2 qcom,init-voltage 912000
+               reason="LDOI2 constraints" ;;
+        handoff) fdtput -t x "$bad" /soc/apps-smmu@15000000 qcom,handoff-smrs 800 20
+                 reason="SMMU handoff" ;;
+    esac
+    if python3 -B "$dev/scripts/lapis-camera.py" "$vendor" "$bad" "$out/bad.inc" 2>"$out/$case.err"; then
+        exit 1
+    fi
+    grep -q "ValueError: $reason" "$out/$case.err"
+done
+echo 'Wrong MM0 owner, LDOI2 voltage and SMMU handoff rejected'
 mkdir "$out/bad"
 touch "$out/bad/com.qti.sensormodule.lapis_lce_gc13a0_main.bin"
 if python3 -B "$dev/scripts/lapis-camera.py" "$out/bad" "$dtb" "$out/bad.inc" 2>"$out/module.err"; then

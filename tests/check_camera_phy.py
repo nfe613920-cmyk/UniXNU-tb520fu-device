@@ -40,6 +40,15 @@ data, ro = section(ko, b".data"), section(ko, b".rodata")
 require(struct.unpack_from("<III", data, 0x7d6f0) == (0x1028, 0x10b0, 0x1058),
         "CSIPHY v2.2.0 status/clear layout")
 require(struct.unpack_from("<I", data, 0x7d70c)[0] == 11, "IRQ count")
+# cam_csiphy_irq delegates status processing and acknowledges the interrupt.
+sym, names = section(ko, b".symtab"), section(ko, b".strtab")
+calls = {}
+for pc, info, _ in struct.iter_unpack("<QQq", section(ko, b".rela.text")):
+    if 0x158104 <= pc < 0x1581ac and info & 0xffffffff == 283:  # R_AARCH64_CALL26
+        pos, = struct.unpack_from("<I", sym, (info >> 32)*24)
+        calls[pc] = names[pos:names.index(0, pos)]
+require(calls == {0x158138: b"cam_csiphy_common_status_reg_dump", 0x15814c: b"cam_io_w_mb",
+                  0x15815c: b"cam_io_w_mb", 0x158184: b"cam_print_log"}, "CSIPHY IRQ dispatch")
 # These enable events, including potentially benign transitions. Never copy
 # these words to the error classifier.
 irq = list(struct.iter_unpack("<4I", data[0x75cf8:0x75da8]))

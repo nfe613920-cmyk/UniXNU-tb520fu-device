@@ -5,7 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <new>
-enum Step { ok, alloc, initFail, attachFail, startFail, prop1, prop2, prop3, prop4 };
+enum Step { ok, alloc, initFail, attachFail, startFail, prop1, prop2, prop3, prop4, prop5 };
 static Step failure;
 static unsigned stops, detaches, published, released, props;
 static constexpr bool kOSBooleanFalse=false;
@@ -26,6 +26,10 @@ struct IOService {
     bool setProperty(const char *key,unsigned val,unsigned width) {
         assert(width==32);
         ++props;
+        if (!strcmp(key,"ProbeBlockers")) {
+            assert(val==2);
+            return failure!=prop5;
+        }
         if (!strcmp(key,"PolicyBlockers")) {
             assert(val==0x33);
             return failure!=prop2;
@@ -38,7 +42,7 @@ struct IOService {
         ++props;
         return failure!=prop4;
     }
-    void registerService() { assert(props==4 && !failure); ++published; }
+    void registerService() { assert(props==5 && !failure); ++published; }
 };
 #define OSDeclareDefaultStructors(cls)
 #define OSDefineMetaClassAndStructors(cls, base)
@@ -50,12 +54,12 @@ int main()
     IOService provider;
     lapis_camera_register(nullptr);
     assert(!released && !published);
-    for (unsigned n=ok;n<=prop4;++n) {
+    for (unsigned n=ok;n<=prop5;++n) {
         failure=Step(n);
         stops=detaches=published=released=props=0;
         lapis_camera_register(&provider);
         assert(released==(n!=alloc) && published==(n==ok));
         assert(detaches==(n>=startFail) && stops==(n>=prop1));
     }
-    puts("Offline inventory, null provider and eight registration failures passed");
+    puts("Offline inventory, null provider and nine registration failures passed");
 }

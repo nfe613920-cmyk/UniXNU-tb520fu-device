@@ -17,7 +17,7 @@ bool FrameDomain::attach(unsigned bytes, Buffer &b)
     const uint16_t streams[] = {0x800,0x820}; // DT 0x800 mask 0x20
     bool ok = false;
     do {
-        if (sm8550_apps_smmu_pick(&io,streams,2,&d)) break;
+        if (!owner.geometry(m.get(base+0x24)) || sm8550_apps_smmu_pick(&io,streams,2,&d)) break;
         constexpr unsigned widths[] = {32,36,40,42,44,48};
         unsigned code = (d.id2>>4)&15;
         if (code >= 6) break;
