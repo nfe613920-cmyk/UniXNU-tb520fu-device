@@ -13,7 +13,7 @@ namespace {
 constexpr unsigned sm=0x15000000, cc=0xade0000, rsc=0x17a20000, tcs=rsc+0xd00;
 constexpr unsigned own=tcs+1344, cb=sm+(128+71)*4096, ife=0xaccb000;
 enum Failure { good, privacy, window, db, missingLock, busyTcs, pllTimeout, sourceTimeout,
-               noSupply, noTiming, conflict, noFrame, noIrq, failedRoute, fence, timeout, stolen, releaseBusy, badRoot, badAsid, overrun, wrongDone, layoutDrift, noPixels, shortRow, skippedRow, slotDrift, preArmDrift, aliasSid, aliasBank, policyDrift, invalidMode, invalidMv, busConstraint, fault };
+               noSupply, noTiming, conflict, noFrame, noIrq, failedRoute, fence, timeout, stolen, releaseBusy, badRoot, badAsid, overrun, wrongDone, layoutDrift, noPixels, shortRow, skippedRow, slotDrift, preArmDrift, aliasSid, aliasBank, policyDrift, invalidMode, invalidMv, busConstraint, rootMoved, asidMoved, actlrMoved, modeMoved, mvMoved, fault };
 
 enum Mode { attachFail, pass, shared, reject, hidden, badVote, irqFault, rxFault, deny, wedged, maskFail, lateIrq, missingDone, lost };
 Mode mode=pass;
@@ -289,12 +289,19 @@ struct ModelBus final : Machine, Owner, RailAuthority {
                 fenced=!regs[a+4];
             }
         }
+        if (a==ife+0x1434) {
+            if (fail==rootMoved) regs[cb+0x20]^=4096;
+            if (fail==actlrMoved) regs[cb+4]^=2;
+            if (fail==modeMoved) modeVote=5;
+            if (fail==mvMoved) mvVote=896;
+        }
         if (a==ife+0x1434 && fail==aliasSid) {
             regs[sm+0x810]=0x80200800;
             regs[sm+0xc10]=12;
         }
         if (a==ife+0x1434 && fail==preArmDrift) regs[sm+0xc44]=69;
         if (a==ife+16) regs[ife+0x7c]=1;
+        if (a==ife+0xa4) regs[ife+0x9c]&=~v;
         if (a==ife+0x84) regs[ife+0x7c]&=~v;
         if (a==ife+0xf4) regs[ife+0xec]&=~v;
         if (a==ife+0x1220) regs[ife+0x1228]&=~v;
@@ -334,10 +341,15 @@ struct ModelBus final : Machine, Owner, RailAuthority {
         if (fail==overrun) frame[slot==2 ? 2400000 : 4118528]^=1;
         regs[ife+0x1478]=fail==wrongDone ? 0x2100 : 0x2000;
         regs[ife+0x588]=slot==2 ? (1200u<<16)+1600 : (1560u<<16)+2104;
+        assert(regs[ife+0x208]==0x2b1 && regs[ife+0x20c]==1);
+        regs[ife+0x9c]=0x100;
+        regs[ife+0x220]=0x2b0000+(slot==2 ? 2000 : 2630);
+        regs[ife+0x228]=0x12341234;
         regs[ife+0xec]=24;
         regs[ife+0x1228]=mode==missingDone ? 0 : 2;
         if (current && mode==irqFault) handler(context);
         if (fail==releaseBusy) regs[own+0x28]=0;
+        if (fail==asidMoved) regs[cb+0x2c]^=1u<<16;
         if (fail==busConstraint) regs[ife+0x1228]|=1u<<28;
         if (fail==aliasBank) {
             regs[sm+0x810]=0x80001940;
@@ -956,6 +968,20 @@ int main()
             assert(result!=Result::ok && !hw.data());
             if (i==invalidMode || i==invalidMv)
                 assert(!bus.polls && !bus.vrm && !bus.releases && !bus.restores);
+            if (i==rootMoved || i==actlrMoved || i==asidMoved) {
+                assert(result==Result::cleanup && bus.allocations==2 && !bus.cpu);
+                assert(bus.polls==unsigned(i==asidMoved));
+                assert(sensor.stop()==Result::cleanup && bus.regs[sm+0x840]==0x80000800);
+                if (i==rootMoved) bus.regs[cb+0x20]^=4096;
+                if (i==actlrMoved) bus.regs[cb+4]^=2;
+                if (i==asidMoved) bus.regs[cb+0x2c]^=1u<<16;
+            }
+            if (i==modeMoved || i==mvMoved) {
+                assert(result==Result::cleanup && !bus.polls && !bus.restores);
+                assert(sensor.stop()==Result::cleanup && bus.releases==1);
+                bus.modeVote=7;
+                bus.mvVote=880;
+            }
             if (i==busConstraint) assert(bus.polls && bus.cpu && !bus.allocations);
             if (i==aliasSid || i==aliasBank || i==policyDrift) {
                 assert(result==Result::cleanup && bus.allocations==2 && !bus.cpu);

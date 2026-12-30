@@ -99,3 +99,7 @@ boot_adc = "/sw/pmic/adc/vadc/spmi-vadc/vadc_ch_cfg"
 sources = [xbl_props(boot_adc + "/" + child, "adc-sid")[0] for child in xbl_children(boot_adc)]
 check(sorted(sources) == [1] + [7]*16, "Review boot ADC sources")
 print("16 XBL camera mappings, 36-bit address size and IFE 0x800/0x20 verified. Boot ADC uses SID 1/7.")
+debug = "/soc/qcom,spmi-debug@10b14000"
+check(cells(dt, debug, "qcom,fuse-enable-bit") == [18] and
+      cells(dt, debug + "/qcom,pm8550ve-debug@8", "reg") == [8, 0],
+      "PM8550VE SID 8 debug bus fuse selector")

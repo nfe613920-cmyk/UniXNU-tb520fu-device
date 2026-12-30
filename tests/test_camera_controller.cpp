@@ -8,7 +8,7 @@ using namespace lapis_camera;
 
 enum Failure { none, busy, powered, gdsc, fabricOff, qch, cciReset, noPmic, rootStuck,
                gateOff, noRoute, noMap, shortMap, unaligned, wrap, belowPool, abovePool, noTiming, wrongTiming, lanes,
-               foreignPhy, badEnable, csidReset, stale, noSof, noEof, noDone, overflow, iommu, wrongTarget, wrongWidth, wrongHeight, badSize, badCcif, constraint, sizeLatch, lateError, lateSize, stuckEnable, drainFail, releaseFail };
+               foreignPhy, badEnable, csidReset, stale, stalePacket, captureLost, noSof, noEof, noDone, overflow, iommu, wrongTarget, wrongWidth, wrongHeight, badSize, badCcif, constraint, sizeLatch, noPacket, wrongVc, wrongDt, paddedWc, badFooter, tornHeader, lateError, lateSize, stuckEnable, drainFail, releaseFail };
 
 struct Sim final : Platform {
     static constexpr unsigned titan = 0xadf32bc, f = 0xaccb000, q = 0xac1305c;
@@ -96,6 +96,7 @@ struct Sim final : Platform {
     unsigned read32(unsigned a) override {
         assert(held && !(a&3));
         if (a-cci<4096) return queue.get(a-cci);
+        if (a==f+0x220 && fail==tornHeader) return regs[a]++;
         return regs[a];
     }
     void write32(unsigned a, unsigned v) override {
@@ -130,6 +131,8 @@ struct Sim final : Platform {
         if (a==root && fail!=rootStuck) regs[a]&=~1u;
         if (a==root+24 && fail==gateOff) regs[a]|=0x80000000;
         if (a==f+0x10 && fail!=csidReset) regs[f+0x7c]=1;
+        if (a==f+0x208 && fail==captureLost) regs[a]=0;
+        if (a==f+0xa4) regs[f+0x9c]=fail==stalePacket ? 0x100 : regs[f+0x9c]&~v;
         if (a==f+0x84) regs[f+0x7c]&=~v;
         if (a==f+0xf4) regs[f+0xec]&=~v;
         if (a==f+0x1220) regs[f+0x1228]=fail==stale ? 2 : regs[f+0x1228]&~v;
@@ -164,6 +167,13 @@ struct Sim final : Platform {
             for (unsigned x=0; x<(slot==2 ? 2000 : 2630); ++x)
                 raw.at(y*stride+x)=uint8_t(x+y);
         if (fail!=noEof) regs[f+0xec]=8;
+        assert(regs[f+0x208]==0x2b1 && regs[f+0x20c]==1);
+        if (fail!=noPacket) regs[f+0x9c]=0x100;
+        regs[f+0x220]=0x2b0000+(slot==2 ? 2000 : 2630);
+        if (fail==wrongVc) regs[f+0x220]|=1<<22;
+        if (fail==wrongDt) regs[f+0x220]^=1<<16;
+        if (fail==paddedWc) regs[f+0x220]+=slot==2 ? 16 : 10;
+        regs[f+0x228]=fail==badFooter ? 0xabcdabce : 0xabcdabcd;
         regs[f+0x1478]=fail==wrongTarget ? 0x0a345679 : 0x0a345678;
         regs[f+0x588]=(h<<16)|(slot==2 ? 1600 : 2104);
         if (fail==wrongWidth) regs[f+0x588]--;
@@ -214,6 +224,7 @@ int main()
             else assert(r==(i==busy ? Result::busy : Result::power));
             for (unsigned k=0;k<11;++k)
                 assert(sim.regs[sim.phy+0x102c+4*k]==unsigned(i==foreignPhy && k==4));
+            assert(!sim.regs[sim.f+0x208]);
             assert(!sim.held && !sim.dma && !sim.streaming && !sim.mapped);
         }
     }

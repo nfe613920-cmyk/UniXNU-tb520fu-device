@@ -1,4 +1,4 @@
-# TB520FU 三摄控制（dev，B-178）
+# TB520FU 三摄控制（dev，B-179）
 
 开发验证内核已离线链接相机和只读 IOKit 登记服务。未在实机运行，没有开机探测、采集或应用预览。只支持 HA2437CC 上 Android 相机服务加载的这组三个模组。其他批次不要直接使用。
 
@@ -21,7 +21,7 @@
 从工作区根运行，选择新的输出目录。第一步需要 B165/dlkm/lib/modules/ 下的 camera.ko 和 qti-ocp-notifier.ko、本地 CamX、build/PixelOS-1128/vendor_boot.img 与 liblz4.so.1。后两步使用现有 dual 目录的 dev XNU 目标、编译记录和链接归档。
 
 ```bash
-out=build/tb520fu-dev/B178-check
+out=build/tb520fu-dev/B179-check
 bash work/tb520fu/tests/check_camera.sh "$out"
 python3 -B work/tb520fu/tests/build_camera_objects.py "$out"
 python3 -B work/tb520fu/tests/link_camera_kernel.py "$out"
@@ -146,3 +146,10 @@ python3 -B work/tb520fu/tests/check_camera_phy.py "$dst/lib/modules"
 python3 -B work/tb520fu/tests/check_camera_smmu.py "$fw/vendor_boot.img"
 python3 -B work/tb520fu/tests/check_camera_firmware.py "$fw"
 ```
+
+## B-179　RAW10 长包与 DMA 边界检查
+
+- 对照 PixelOS、ZUXOS camera.ko 和 [CSID 长包捕获](https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8650/blob/oneplus/sm8650_v_15.0.0_oneplus12/vendor/qcom/opensource/camera-kernel/drivers/cam_isp/isp_hw_mgr/isp_hw/ife_csid_hw/cam_ife_csid_hw_ver2.c#L1127-L1157)、[lite880 寄存器表](https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8650/blob/oneplus/sm8650_v_15.0.0_oneplus12/vendor/qcom/opensource/camera-kernel/drivers/cam_isp/isp_hw_mgr/isp_hw/ife_csid_hw/cam_ife_csid_lite880.h#L495-L567)。清除旧锁存后选择 VC0、DT 0x2b。帧完成时要求 CSID RX bit 8、稳定的包头和包尾、匹配的计算与接收 CRC。主摄及前摄 WC 为 2630 字节，微距为 2000 字节，均不含 DMA 对齐填充。只检查一个长包，不能据此判断逐行完整性或解释 CSIPHY 普通错误位。
+- 写入器启动前复核物理反馈接口和 APSS 投票归属、使能、模式 7、880 mV。live.dtb 中 PM8550VE SID 8 的调试总线选择熔丝 bit 18，两套系统的 spmi-pmic-arb-debug.ko 都有禁用时返回 ENODEV 的分支。未读取熔丝，节点存在不能证明电压可测或其他投票方均已退出。
+- 写入器启动前和撤销流路由前，在共享锁内核对 SMMU 上下文、ACTLR、ASID 和两个 TTBR。上下文被替换时保留映射等待恢复，避免覆盖其他所有者。该检查依赖既有访问许可，不能证明 XPU 授权。
+- 复核命令沿用 B-178。ProbeBlockers=0，PolicyBlockers=0x31，保持 offline。模拟反馈、故障注入和内核重链均不能证明真机已出帧。

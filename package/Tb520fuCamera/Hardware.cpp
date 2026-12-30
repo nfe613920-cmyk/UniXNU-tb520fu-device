@@ -44,7 +44,7 @@ void Hardware::write32(unsigned a, unsigned v)
     if (a==0xaccb000+0x1400 && (v&1)) {
         // Mapping and PHY setup can outlive a good rail observation.
         owner.receiverArmed(); // after reset and W1C, before starting the writer
-        if (!rail || !owner.physicalRail(true) || faulted() || !dma.readyToWrite()) {
+        if (!railReady() || faulted() || !dma.readyToWrite()) {
             poisoned=true;
             return;
         }
@@ -139,6 +139,18 @@ bool Hardware::railSettingsLocked(bool restore)
     if ((mode!=7 && mode!=savedMode) || (mv!=880 && mv!=savedMv)) return false;
     return sendLocked(a,saved,2) && readLocked(a[0],again) && again==savedMode &&
            readLocked(a[1],v) && v==savedMv;
+}
+
+// Revalidate the three APSS fields after PHY setup. A good physical
+// sample can coexist with stale local votes if another voter holds the rail.
+bool Hardware::railReady()
+{
+    if (!rail || !owner.physicalRail(true) || !m.lock(Shared::rpmh)) return false;
+    unsigned enabled,mode,mv;
+    bool ok=owner.ownsRailVote(addr[5]) && readLocked(addr[5]+4,enabled) && enabled==1 &&
+            readLocked(addr[5]+8,mode) && mode==7 && readLocked(addr[5],mv) && mv==880;
+    m.unlock(Shared::rpmh);
+    return ok;
 }
 
 bool Hardware::setRail(bool on)

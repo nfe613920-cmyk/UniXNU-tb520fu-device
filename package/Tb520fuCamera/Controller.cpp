@@ -188,6 +188,7 @@ bool Controller::receiver(const Profile &v, bool arm)
         bool lateFault = false;
         if (writing) {
             f.put(0x1400, 0);
+            f.put(0x208, 0);
             f.put(0x204, 0);
             f.put(0x200, 0);
             f.put(0x500, 0);
@@ -234,6 +235,9 @@ bool Controller::receiver(const Profile &v, bool arm)
     f.put(0xc, 0x11);
     f.put(0x10, 2);
     if (!poll(ife+0x7c, 1, 1)) return false;
+    // Disarm the previous capture and reset only the long-packet strobe.
+    f.put(0x208,0);
+    f.put(0x20c,1);
     constexpr unsigned clear[] = {0x84, 0x94, 0xa4, 0xf4};
     for (unsigned a : clear) f.put(a, ~0u);
     f.put(0x14, 1);
@@ -245,7 +249,7 @@ bool Controller::receiver(const Profile &v, bool arm)
     f.put(0x1230, 1);
     f.put(0x1218, ~0u);
     f.put(0x1260, ~0u);
-    if (f.get(0xec) || f.get(0x1228) || f.get(0x8c)) return false;
+    if (f.get(0xec) || f.get(0x1228) || f.get(0x8c) || (f.get(0x9c)&0x100)) return false;
     completed = false;
     writing = true;
     // CSID-lite 880 RDI0 supports MIPI packing. Decode RAW10 (2), not
@@ -270,6 +274,10 @@ bool Controller::receiver(const Profile &v, bool arm)
     f.put(0x1430, 0);
     f.put(0x1434, 1);
     f.put(0x1460, 0);
+    // VC0, DT 0x2b. Latch one RAW10 long packet until frame validation.
+    constexpr unsigned capture=(0x2bu<<4)|1;
+    f.put(0x208,capture);
+    if (f.get(0x208)!=capture) return false;
     f.put(0x1400, 1);
     if (f.get(0x1400)!=1) return false;
     constexpr unsigned masks[] = {0x80,0x90,0xa0,0xf0};
@@ -279,6 +287,19 @@ bool Controller::receiver(const Profile &v, bool arm)
     f.put(0x204, 0x41);
     f.put(0x18, 0x100010);
     return true;
+}
+
+bool Controller::rawPacket(Port &f)
+{
+    // CSID RX bit 8, independent of the CSIPHY common interrupt bank.
+    // WC excludes the WM padding. The footer compares one packet only.
+    unsigned rx=f.get(0x9c);
+    if (rx==~0u || !(rx&0x100)) return false;
+    unsigned header=f.get(0x220), footer=f.get(0x228);
+    unsigned bytes=(expectedFrame&0xffff)/4*5;
+    return (header&0x07ffffff)==((0x2bu<<16)|bytes) &&
+           (footer>>16)==(footer&0xffff) && f.get(0x220)==header &&
+           f.get(0x228)==footer && !hw.faulted();
 }
 
 Result Controller::waitFrame()
@@ -304,7 +325,7 @@ Result Controller::waitFrame()
         if (rdi) { f.put(0xf4, rdi); f.put(0x14, 1); }
         if (bus) { f.put(0x1220, bus); f.put(0x1230, 1); }
         if (sof && eof && done) {
-            if (f.get(0x588)!=expectedFrame) return Result::fault;
+            if (f.get(0x588)!=expectedFrame || !rawPacket(f)) return Result::fault;
             completed = true;
             return Result::ok;
         }

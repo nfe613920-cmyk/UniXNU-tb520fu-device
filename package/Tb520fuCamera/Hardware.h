@@ -63,6 +63,7 @@ class FrameDomain {
     bool authorized();
     bool routesIntact();
     bool isolatedLocked();
+    bool contextIntact(bool retiring);
     bool retire();
 public:
     FrameDomain(Machine &bus, Owner &o) : m(bus), owner(o) {}
@@ -101,6 +102,7 @@ class Hardware final : public Platform {
     unsigned savedMode=0, savedMv=0;
     bool restoreRail=false;
     bool railSettingsLocked(bool restore);
+    bool railReady();
     bool setRail(bool on);
     bool sendLocked(const unsigned *, const unsigned *, unsigned n);
     unsigned pendingRead=0, savedWait=0;

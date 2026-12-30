@@ -58,6 +58,12 @@ def fields(base, expected):
 
 
 # Lite880 RDI0 packing, format measurement, and lite88x WM0 consumption.
+# lite880 CSI-2 RX capture, strobe, long header/footer and bit fields.
+fields(0x321c4, {0: 0x9c, 0x10: 0xa4, 0x28: 0x208, 0x2c: 0x20c,
+                 0x48: 0x220, 0x4c: 0x224, 0x50: 0x228, 0xa8: 0, 0xb4: 4,
+                 0xb8: 10, 0xe8: 0x7c00000, 0xec: 0xffff, 0xf0: 0x3f0000,
+                 0xf4: 22, 0xf8: 16, 0xfc: 0, 0x100: 0xffff, 0x104: 0xffff,
+                 0x108: 16, 0x124: 0})
 fields(0x32320, {0x20: 0x510, 0xa8: 0x580, 0xac: 0x584, 0xb4: 0x588,
                  0x15c: 1, 0x160: 15, 0x194: 3, 0x1fc: 16, 0x200: 8})
 fields(0x31f10, {0xa0: 12, 0xa4: 16, 0xac: 15, 0xb8: 31, 0xc0: 22,
@@ -149,6 +155,17 @@ require(ocp_calls[0x488] == b"nvmem_cell_read" and
         ocp_calls[0x7a8] == ocp_calls[0x858] == b"regulator_notifier_call_chain",
         "PixelOS OCP event path")
 print("OCP log read and regulator notifications verified. No physical voltage inferred.")
+
+# A SID 8 child in the DT does not prove that the debug bus probes.
+debug = verify("build/tb520fu-dev/B165/dlkm/lib/modules/spmi-pmic-arb-debug.ko",
+               "b899a61396e0c2d5934e091601da8ba67b1fedfea093a43966803f96c39524ef")
+probe = section(debug, b".text")
+require(struct.unpack_from("<5I", probe, 0xf8) ==
+        (0x9ac82528, 0xf240011f, 0x1a9f17e8, 0x6b0802ff, 0x54000b61) and
+        struct.unpack_from("<I", probe, 0x284) == (0x12800256,) and
+        b"SPMI PMIC arbiter debug bus disabled by fuse" in section(debug, b".rodata.str1.1"),
+        "SPMI debug fuse check and ENODEV path")
+print("SPMI debug fuse gate verified offline. Actual fuse state unknown.")
 
 if len(sys.argv) == 2:
     # Optional, extracted ZUXOS vendor_dlkm. Whole module hashes differ.

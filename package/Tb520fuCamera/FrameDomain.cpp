@@ -101,10 +101,26 @@ bool FrameDomain::isolatedLocked()
     return true;
 }
 
+// The hardware may still have SCTLR.M set after a root or ASID change.
+// Observe only the leased context, while quiesced, before starting or
+// withdrawing the two streams. A faulted but intact image can be retired.
+bool FrameDomain::contextIntact(bool retiring)
+{
+    if (!programmed || rd(&m,cb+4)!=(oldActlr|1)) return false;
+    auto kit=m.registers(cb,d.bank);
+    ArmSmmu4KProgramResult r{};
+    auto status=ArmSmmu4KObserveOwnedContext(&kit,d.bank,&context,&r);
+    return (!status || (retiring && status==ArmSmmu4KFault)) &&
+           r.readback_valid && r.enabled && r.context_offset==cb &&
+           r.id0==d.id0 && r.id1==d.id1 && r.id2==d.id2 &&
+           r.readback.ttbr0==((uint64_t(d.asid)<<48)|tables.pa) &&
+           r.readback.ttbr1==(uint64_t(d.asid)<<48);
+}
+
 bool FrameDomain::readyToWrite()
 {
     if (!claimed || !m.lock(Shared::smmu)) return false;
-    bool ok=isolatedLocked() && !fault();
+    bool ok=isolatedLocked() && !fault() && contextIntact(false);
     m.unlock(Shared::smmu);
     return ok;
 }
@@ -123,7 +139,7 @@ bool FrameDomain::retire()
     if (claimed) {
         if (!isolatedLocked()) return false;
         if (d.routed) {
-            if (!routesIntact()) return false;
+            if (!routesIntact() || !contextIntact(true)) return false;
             const sm8550_apps_smmu_io io{&m,rd,wr};
             sm8550_apps_smmu_unroute(&io,&d);
         }

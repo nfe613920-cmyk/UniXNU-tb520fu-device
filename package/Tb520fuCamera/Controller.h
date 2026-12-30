@@ -76,6 +76,7 @@ class Controller : public Io {
     }
     bool receiver(const Profile &, bool arm) final;
     bool startPhy(unsigned base, const Buffer &buffer);
+    bool rawPacket(Port &ife);
     Result waitFrame() final;
     virtual bool identifyPmic() = 0;
 protected:
