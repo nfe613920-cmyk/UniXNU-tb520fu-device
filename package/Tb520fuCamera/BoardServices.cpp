@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "BoardServices.h"
 #include "DisplayLease.h"
+#include "BankWindow.h"
 #include "../LapisScanout.h"
 
 extern "C" {
@@ -27,11 +28,6 @@ constexpr unsigned mdp=0xae01000, ife=0xaccb000;
 constexpr unsigned first=lapis_scan::base+32*lapis_scan::stride+(2944-48)*4;
 unsigned pixel(unsigned i) { return first+(i/16)*lapis_scan::stride+(i%16)*4; }
 unsigned phy(unsigned i) { return 0xace4000+8192*(i==0 ? 4 : i==1 ? 0 : 1); }
-unsigned smmuRead(void *c,unsigned off)
-{
-    return static_cast<lapis_camera::Machine *>(c)->get(SM8550_APPS_SMMU_BASE+off);
-}
-void unexpectedWrite(void *,unsigned,unsigned) { __builtin_trap(); }
 }
 
 extern "C" unsigned lapis_camera_reserved_bank()
@@ -62,9 +58,9 @@ bool BoardServices::quiet(bool initial)
     unsigned typer=m.get(gic+4);
     if (typer==~0u || (typer&31)<19) return false;
     // INTIDs from lapis DT. Never mask a peer or clear its pending interrupt.
-    constexpr unsigned phys[]={154,509,510};
-    const unsigned ids[]={slot==1 ? 459u : 458u,phys[slot],637,638};
-    for (unsigned i=0;i<(probe ? 1u : 4u);++i) {
+    // All six PHYs share PM8550VE L2, including the three unused ports.
+    const unsigned ids[]={slot==1 ? 459u : 458u,509,510,511,480,154,121,637,638};
+    for (unsigned i=0;i<(probe ? 1u : sizeof(ids)/sizeof(*ids));++i) {
         unsigned off=4*(ids[i]/32), bit=1u<<(ids[i]%32);
         if ((m.get(gic+0x100+off)|m.get(gic+0x300+off))&bit) return false;
         if (initial && (m.get(gic+0x200+off)&bit)) return false;
@@ -74,6 +70,10 @@ bool BoardServices::quiet(bool initial)
 void BoardServices::release()
 {
     if (!held) return;
+    if (railLease) {
+        policy.ldo.authority->release(railLease);
+        railLease=0;
+    }
     m.close();
     held=false;
     __atomic_store_n(&writers,0,__ATOMIC_RELEASE);
@@ -124,10 +124,11 @@ bool BoardServices::acquire(unsigned index,Grant &g)
            true,false,true,true,false,true,mm.address,0,0};
         return true;
     }
+    railLease=policy.ldo.authority->acquire(0x8c2,0x3f);
+    if (!railLease || !policy.ldo.authority->physical(railLease,false)) return false;
     if (!m.open(ife,0x2800) || !m.open(phy(index),8192) ||
         !m.open(SM8550_APPS_SMMU_BASE,SM8550_APPS_SMMU_SIZE) || !m.lock(Shared::smmu)) return false;
-    const uint16_t streams[]={0x800,0x820};
-    const sm8550_apps_smmu_io io{&m,smmuRead,unexpectedWrite};
+    BankWindow window(m,policy.acl.id1,policy.bank);
     sm8550_apps_smmu_domain d{};
     // Restrict the picker before it reads any context bank. A permission
     // for one bank cannot authorize a fallback bank. Serialize with peers.
@@ -135,7 +136,7 @@ bool BoardServices::acquire(unsigned index,Grant &g)
     if (previous==~0u) __atomic_store_n(&reserved,policy.bank,__ATOMIC_RELEASE);
     bool ok=lapis_camera_reserved_bank()==policy.bank &&
             m.get(SM8550_APPS_SMMU_BASE+0x24)==policy.acl.id1 &&
-            !sm8550_apps_smmu_pick(&io,streams,2,&d) && d.bank==policy.bank;
+            window.pick(d);
     if (!ok && previous==~0u) __atomic_store_n(&reserved,~0u,__ATOMIC_RELEASE);
     // ArmCpu retains the callback until shutdown. Keep the bank out of peer
     // candidate lists even after the context and all mapping slots are free.
@@ -143,7 +144,7 @@ bool BoardServices::acquire(unsigned index,Grant &g)
     if (!ok) return false;
     g={{arc&255,(arc>>8)&255,mx-1,0x60000001},d.bank,
        policy.settle(index),policy.lanes(index),true,true,true,true,true,false,
-       mm.address,ldo.address,policy.acl.id1};
+       mm.address,ldo.address,policy.acl.id1,policy.ldo.authority,railLease};
     return true;
 }
 
@@ -211,7 +212,14 @@ bool BoardServices::inspect(unsigned index)
     report.overflow |= m.get(ife+0x1268);
     constexpr unsigned rxErrors=0x03fff800u; // bits 11..25 incl ECC warning
     constexpr unsigned pathErrors=0x3f1c61e7u; // errors and drops, not SOF/EOF
-    report.fault |= (report.rx&rxErrors) || (report.rdi&pathErrors) ||
+    // CSID-lite 880 descriptors are separate from CSIPHY common status.
+    report.laneOverflow=(report.rx>>15)&15;
+    report.crc=(report.rx>>19)&1;
+    report.ecc=(report.rx>>20)&1;
+    report.eccWarning=(report.rx>>14)&1;
+    report.unknownRx=report.rx&~0x07ffffffu;
+    report.unknownRdi=report.rdi&~0x3fffffffu;
+    report.fault |= report.unknownRx || report.unknownRdi || (report.rx&rxErrors) || (report.rdi&pathErrors) ||
                     report.violation || report.overflow;
     for (unsigned i=0;i<11;++i) {
         unsigned v=m.get(phy(slot)+0x10b0+4*i);
@@ -219,7 +227,9 @@ bool BoardServices::inspect(unsigned index)
         // Unknown transitions are not classified as PHY errors. Withhold
         // the frame until a per-bit decoder proves they are benign.
         report.unknownPhy[i] |= v & ~(policy.phyError[i]|policy.phyBenign[i]);
-        report.fault |= report.unknownPhy[i] || (v&policy.phyError[i]);
+        report.errorPhy[i] |= v&policy.phyError[i];
+        report.benignPhy[i] |= v&policy.phyBenign[i];
+        report.fault |= report.unknownPhy[i] || report.errorPhy[i] || v==~0u;
     }
     return report.fault;
 }

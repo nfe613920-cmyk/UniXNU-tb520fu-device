@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #pragma once
 #include "Hardware.h"
+#include "CaptureLease.h"
 
 namespace lapis_camera {
 // Issued by the trusted board service only. Pin all other voters' aggregate
@@ -12,6 +13,8 @@ struct Grant {
     bool exclusive, ldoi2Idle, ldoi3Ready, irqsQuiesced, dedicatedBank;
     bool probeOnly=false;
     unsigned mmAddress=0, ldoAddress=0, layout=0;
+    RailAuthority *authority=nullptr;
+    unsigned railLease=0;
 };
 
 // Synchronous service callbacks, never called in interrupt context. Visible
@@ -43,6 +46,11 @@ public:
     bool enter(const Profile &, uint8_t &, uint8_t &) final;
     bool resources(unsigned mm, unsigned ldo) final {
         return token && mm==grant.mmAddress && ldo==grant.ldoAddress;
+    }
+    unsigned grantedBank() const final { return token && !probe ? grant.bank : ~0u; }
+    bool physicalRail(bool on) final {
+        return token && !probe && grant.authority && grant.railLease &&
+               grant.authority->physical(grant.railLease,on);
     }
     bool geometry(unsigned id1) final {
         return token && !probe && id1 && id1==grant.layout;

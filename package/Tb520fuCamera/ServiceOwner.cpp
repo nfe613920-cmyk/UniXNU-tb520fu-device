@@ -38,7 +38,7 @@ bool ServiceOwner::enter(const Profile &p, uint8_t &settle, uint8_t &lanes)
         return false;
     }
     if (grant.probeOnly!=probe || !grant.exclusive || !grant.ldoi3Ready || !grant.irqsQuiesced ||
-        (!probe && (!grant.ldoi2Idle || !grant.dedicatedBank ||
+        (!probe && (!grant.ldoi2Idle || !grant.authority || !grant.railLease || !grant.dedicatedBank ||
                     grant.bank>=sizeof(interrupts)/sizeof(*interrupts) ||
                     (line.id && line.id!=interrupts[grant.bank])))) {
         s.release(s.cookie);

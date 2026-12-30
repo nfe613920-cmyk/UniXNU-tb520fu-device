@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Reuse the Iris Apps SMMU allocator and the framework's inactive 4K builder.
 // One private, contiguous, page-rounded frame. No identity or bypass fallback.
-#include "Hardware.h"
+#include "BankWindow.h"
 
 namespace lapis_camera {
 namespace {
@@ -14,10 +14,11 @@ bool FrameDomain::attach(unsigned bytes, Buffer &b)
 {
     if (pending() || frame.va || !bytes || bytes > 0x400000 || !m.lock(Shared::smmu)) return false;
     const sm8550_apps_smmu_io io{&m,rd,wr};
-    const uint16_t streams[] = {0x800,0x820}; // DT 0x800 mask 0x20
     bool ok = false;
     do {
-        if (!owner.geometry(m.get(base+0x24)) || sm8550_apps_smmu_pick(&io,streams,2,&d)) break;
+        unsigned layout=m.get(base+0x24);
+        BankWindow window(m,layout,owner.grantedBank());
+        if (!owner.geometry(layout) || !window.pick(d)) break;
         constexpr unsigned widths[] = {32,36,40,42,44,48};
         unsigned code = (d.id2>>4)&15;
         if (code >= 6) break;

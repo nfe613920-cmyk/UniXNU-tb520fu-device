@@ -17,6 +17,7 @@ public:
     explicit Session(const Services &services);
     Result probe(unsigned slot, Identity *out=nullptr);
     Result capture(unsigned slot, const void *&raw);
+    bool readRow(unsigned row,uint16_t *dst,unsigned pixels) const;
     Result close();
 };
 }

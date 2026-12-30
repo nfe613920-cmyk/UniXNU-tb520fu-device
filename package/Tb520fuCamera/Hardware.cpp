@@ -107,7 +107,14 @@ bool Hardware::restore(unsigned limit)
 
 bool Hardware::setRail(bool on)
 {
-    if (!m.lock(Shared::rpmh)) return false;
+    // Once the APSS vote is confirmed off, retries must only observe
+    // discharge. Do not repeat the disable or overwrite a newer vote.
+    if (waitingDischarge) {
+        if (on || !owner.physicalRail(false)) return false;
+        waitingDischarge=rail=false;
+        return true;
+    }
+    if ((on && !owner.physicalRail(false)) || !m.lock(Shared::rpmh)) return false;
     const unsigned a[]={addr[5]+8,addr[5],addr[5]+4}, v[]={7,880,unsigned(on)};
     unsigned check;
     bool ok=false;
@@ -116,10 +123,16 @@ bool Hardware::setRail(bool on)
         rail=true; // a timed-out request may have reached the VRM
         ok=(on ? sendLocked(a,v,3) : sendLocked(a+2,v+2,1)) &&
            readLocked(a[2],check) && check==unsigned(on);
-        if (ok) rail=on;
     }
     m.unlock(Shared::rpmh);
-    return ok;
+    // The provider owns settling and discharge timeouts outside TCS2.
+    waitingDischarge=ok && !on;
+    if (ok && owner.physicalRail(on)) {
+        waitingDischarge=false;
+        rail=on;
+        return true;
+    }
+    return false;
 }
 
 bool Hardware::sendLocked(const unsigned *a, const unsigned *v, unsigned n)
@@ -360,9 +373,10 @@ bool Hardware::route(unsigned n, unsigned clk)
 }
 bool Hardware::mapFrame(unsigned stride, unsigned height, unsigned bytes, Buffer &b)
 {
-    if (!p || poisoned || !rail || owner.receiverError() || stride!=(p->slot==2 ? 2000u : 2640u) ||
-        height!=p->height() || bytes!=((stride*height+255)&~255u)) return false;
+    if (!p || poisoned || !rail || !owner.physicalRail(true) || owner.receiverError() || stride!=Raw10::mode(p->slot).stride() ||
+        height!=p->height() || bytes!=Raw10::mode(p->slot).bytes()) return false;
     b={0,0,lanes,settle};
+    format=Raw10::mode(p->slot);
     return dma.attach(bytes,b);
 }
 bool Hardware::drain()

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #pragma once
 #include <stdint.h>
+#include "Raw10.h"
 
 namespace lapis_camera {
 struct Power { uint8_t kind; uint32_t value; uint8_t ms; };
@@ -17,8 +18,8 @@ struct Profile {
     uint16_t idReg, moduleId;
     Span<Power> up, down;
     Span<Write> config, start, stop;
-    unsigned width() const { return slot == 2 ? 1600 : 2104; }
-    unsigned height() const { return slot == 2 ? 1200 : 1560; }
+    unsigned width() const { return Raw10::mode(slot).width; }
+    unsigned height() const { return Raw10::mode(slot).height; }
     unsigned lanes() const { return slot == 2 ? 1 : 4; }
 };
 

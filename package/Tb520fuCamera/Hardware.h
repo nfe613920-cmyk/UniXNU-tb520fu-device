@@ -14,6 +14,8 @@ namespace lapis_camera {
 struct Owner {
     virtual bool enter(const Profile &, uint8_t &settle, uint8_t &laneMask) = 0;
     virtual bool resources(unsigned mm, unsigned ldo) = 0;
+    virtual bool physicalRail(bool on) = 0;
+    virtual unsigned grantedBank() const = 0;
     virtual bool geometry(unsigned id1) = 0;
     virtual bool aggregate(unsigned mm0, const uint32_t minimum[5], uint32_t active[5], uint32_t idle[5]) = 0;
     virtual bool bankIrq(unsigned bank, bool install) = 0;
@@ -65,6 +67,7 @@ public:
     bool fault();
     bool detach();
     bool pending() const { return claimed || tables.va; }
+    unsigned capacity() const { return frame.bytes; }
     const void *data() const { return exposed ? frame.va : nullptr; }
     void discard();
 };
@@ -73,13 +76,14 @@ class Hardware final : public Platform {
     Machine &m;
     Owner &owner;
     FrameDomain dma;
+    Raw10 format{};
     const Profile *p = nullptr;
     uint8_t settle = 0, lanes = 0;
     struct Change { unsigned addr, mask, old; bool root; } saved[96]{};
     unsigned count = 0, boundary = 0;
     uint32_t addr[6]{}, active[5]{}, idle[5]{};
     bool outstanding = false;
-    bool votes = false, rail = false, poisoned = false;
+    bool votes = false, rail = false, waitingDischarge = false, poisoned = false;
     bool poll(unsigned a, unsigned mask, unsigned expected);
     bool change(unsigned a, unsigned mask, unsigned value);
     bool snapshot(unsigned a, unsigned mask, bool root = false);
@@ -117,6 +121,9 @@ public:
     Hardware(Machine &bus, Owner &o) : m(bus), owner(o), dma(bus,o) {}
     // Call only after capture returned ok. Pointer valid until discard().
     const void *data() const { return p ? nullptr : dma.data(); }
+    bool readRow(unsigned row,uint16_t *dst,unsigned pixels) const {
+        return format.unpack(data(),dma.capacity(),row,dst,pixels);
+    }
     void discard() { if (!p) dma.discard(); }
 };
 }

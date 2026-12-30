@@ -1,4 +1,4 @@
-# TB520FU 三摄控制（dev，B-173）
+# TB520FU 三摄控制（dev，B-174）
 
 开发验证内核已离线链接相机和只读 IOKit 登记服务。未在实机运行，没有开机探测、采集或应用预览。只支持 HA2437CC 上 Android 相机服务加载的这组三个模组。其他批次不要直接使用。
 
@@ -21,7 +21,7 @@
 从工作区根运行，选择新的输出目录。第一步需要 B165/dlkm/lib/modules/camera.ko 、本地 CamX、build/PixelOS-1128/vendor_boot.img 与 liblz4.so.1。后两步使用现有 dual 目录的 dev XNU 目标、编译记录和链接归档。
 
 ```bash
-out=build/tb520fu-dev/B173-check
+out=build/tb520fu-dev/B174-check
 bash work/tb520fu/tests/check_camera.sh "$out"
 python3 -B work/tb520fu/tests/build_camera_objects.py "$out"
 python3 -B work/tb520fu/tests/link_camera_kernel.py "$out"
@@ -93,3 +93,12 @@ BoardCamera 用独立 XnuMachine 保持指示与诊断窗口，直至 Session �
 - 在 TCS2 互斥内提交单地址 READ（MSGID 0x108），不写 CMD_DATA。核对新中断和命令完成后取 +0x44。连续两次 MM0 X/Y 一致才聚合，按 Linux tcs_cmd_gen 重建 VALID/COMMIT，不声称逐位还原原始命令。写后读回，退出前拒绝覆盖第三方投票，恢复后再核对 X/Y。外部固件不受本地锁约束，无法排除两次读取间的并发修改。未完成的读取保留租约，只有完全匹配的迟到完成才允许回收。
 - LDOI2 的 ENABLE（资源地址 +4）在申请采集电源、实际启用前都必须读到零，启停后核对 APSS 投票。仍需独立证明物理关闭与独占。探测不访问 LDOI2。PHY 状态转储仅见读取、写入和日志路径，未取得逐位定义。cam_hf_qtb 覆盖 0x800 起的 0x400 个 SID，36 位 IOVA。cam-secure 代理 ID 0 无法证明 IFE/SFE 的 APSS bank ACL。
 - 三路探测均使用平台静态策略和模拟总线。验证 MM0 零值、满量程、陈旧 IRQ、无应答、读回变化、恢复失败重试、迟到应答、LDOI2 拒绝及身份失败清零。模拟芯片 ID 依槽号为 0x13a0、0x13a2、0xeb52，前摄模块 ID 为 0x13ad。RAW10 仍依赖测试凭据。复现见上方主机验证，使用全新输出目录。
+
+## B-174　LDOI2 租约、接收错误与 RAW10 行读取（离线）
+
+- ProbeBlockers=0，PolicyBlockers=0x31。系统登记保持 offline。没有实机授权、自动探测或外部调用入口。下列检查均不能替代真实板级凭据。
+- live.dtb 将 PM8550VE SID 8、过流通知 periph-8c2 和六个 CSIPHY 的 0.9 V 供电关联到 LDOI2。生成脚本校验六个 SPI 和单 phandle 供电引用，排除新增消费者。采集检查全部六路 IRQ。IRQ 安静、OCP 通知、APSS 关断票和 SPMI APID 的写所有者都不能证明物理输出已关或所有投票方均被独占。
+- CaptureLease.h 定义受信任的板级电源管理接口。申请 PPID 0x8c2 和消费者集 0x3f，验证当前租约下的物理关断、启用和 DMA 前输出。清理时确认关断票后等待实际放电，超时保留租约及隐私指示，close 重试只复核放电。只有主机模型实现了该接口。缺少经授权的硬件反馈和跨投票方仲裁服务，不发送 SPMI 探测命令。
+- tests/check_camera_phy.py 解析固定 camera.ko 的 .rela.rodata 及描述符表。CSID-lite 880 RX 位 14 为 ECC 警告，15 至 18 为各 lane FIFO 溢出，19 为 CRC 错误，20 为 ECC 错误。核对 27 个 RX、30 个路径描述符，保留未知位并拒帧。CSIPHY v2.2.0 的通用转储读 20 字，只对前 11 字执行清除。驱动仅跟踪前 11 字，将已知错误、已知正常和未知事件分别记录。没有从 CSID、测试模式或使能表推断 PHY 错误位。
+- BankWindow.h 限制两次选取 bank 时的读地址和 ID1。即使全局预留钩子不可用也不读取其他 bank。可从根目录运行 `python3 -B work/tb520fu/tests/check_camera_firmware.py /mnt/e/TB520_ZUXOS_1.5.10.186_Tool/image`，核验 B-161 对应的三个固件哈希。XBL 配置偏移 0x13b30 的 IORT 给出基址 0x15000000、Span 0x80000，96 个上下文中断与 live.dtb 一致。模拟 bank 71 的 INTID 为 433。devcfg 节点名称和 IORT 均不能授权上下文页及两组 TTBR 读写。未读取真机寄存器。
+- capture 成功后、close 前，串行调用 readRow(row, dst, pixels) 读取一行 10 位样本，dst 为独立 uint16_t 缓冲区。按 [Linux packed RAW10 格式](https://kernel.org/doc/html/v4.10/media/uapi/v4l/pixfmt-srggb10p.html) 解包，暂按 RDI 透传假设，不推断 Bayer 色序。主摄与前摄 2104×1560、行跨度 2640，微距 1600×1200、行跨度 2000。三路模拟图共校验 8484480 个像素，另测低位顺序、行尾填充、短缓冲及释放后拒绝读取。真实 WM 格式和图像质量仍需实测。

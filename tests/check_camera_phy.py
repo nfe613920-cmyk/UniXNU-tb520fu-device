@@ -39,7 +39,31 @@ ko = verify("build/tb520fu-dev/B165/dlkm/lib/modules/camera.ko",
 data, ro = section(ko, b".data"), section(ko, b".rodata")
 require(struct.unpack_from("<III", data, 0x7d6f0) == (0x1028, 0x10b0, 0x1058),
         "CSIPHY v2.2.0 status/clear layout")
-require(struct.unpack_from("<I", data, 0x7d70c)[0] == 11, "IRQ count")
+require(struct.unpack_from("<II", data, 0x7d70c) == (11, 20), "IRQ and common status counts")
+text = section(ko, b".text")
+require(struct.unpack_from("<I", text, 0x154708)[0] == 0xb9402319 and
+        struct.unpack_from("<I", text, 0x154790)[0] == 0xb9401f08,
+        "CSIPHY common status read count vs clear count")
+# Do not transpose CSID RX bit names onto CSIPHY common status.
+strings = section(ko, b".rodata.str1.1")
+desc = {pc-8: strings[t:strings.index(0, t)] for pc, info, t in
+        struct.iter_unpack("<QQq", section(ko, b".rela.rodata"))
+        if info == 0x39d700000101 and 0x8cd0 <= pc < 0x92a0}
+for base, count, mask in ((0x8cd0, 27, 0x03fff800), (0x8fd0, 30, 0x3f1c61e7)):
+    errors = 0
+    for i in range(count):
+        offset = base + 24*i
+        bit, = struct.unpack_from("<I", ro, offset)
+        require(bit == 1 << i, "CSID descriptor mask")
+        name = desc[offset]
+        if name.startswith((b"ERROR_", b"EROOR_", b"WARNING_", b"ILLEGAL_", b"FRAME_DROP",
+                            b"OVERFLOW_", b"BATCH_END_", b"HEIGHT_", b"WIDTH_", b"SENSOR_SWITCH_", b"CCIF_")):
+            errors |= bit
+    require(errors == mask, "CSID RX/path fault classification")
+require([desc[0x8cd0 + i*24] for i in range(14, 21)] ==
+        [b"WARNING_ECC"] + [f"ERROR_LANE{i}_FIFO_OVERFLOW".encode() for i in range(4)] +
+        [b"ERROR_CRC", b"ERROR_ECC"], "CSID lane, CRC and ECC semantics")
+print("Verified 27 CSID RX and 30 path descriptor bits, 20 PHY status and 11 clear words")
 # cam_csiphy_irq delegates status processing and acknowledges the interrupt.
 sym, names = section(ko, b".symtab"), section(ko, b".strtab")
 calls = {}

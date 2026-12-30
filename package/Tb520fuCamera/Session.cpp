@@ -21,6 +21,11 @@ Result Session::capture(unsigned slot, const void *&raw)
     return raw ? Result::ok : Result::fault;
 }
 
+bool Session::readRow(unsigned row,uint16_t *dst,unsigned pixels) const
+{
+    return hardware.readRow(row,dst,pixels);
+}
+
 Result Session::close()
 {
     Result status=sensor.stop();

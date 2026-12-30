@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #pragma once
 #include <stdint.h>
+#include "CaptureLease.h"
 
 namespace lapis_camera {
 // A build-pinned hardware description is not proof of current ownership.
@@ -15,7 +16,7 @@ public:
     // by policy. The remaining capture credentials require a trusted owner.
     struct {
         unsigned address;
-        bool exclusive, outputOff;
+        RailAuthority *authority;
     } ldo{};
     struct {
         unsigned id1, context, sid0, sid1;
@@ -35,7 +36,7 @@ public:
     bool decoderReady() const {
         unsigned known=0;
         for (unsigned i=0;i<11;++i) {
-            if (phyError[i]&phyBenign[i]) return false;
+            if ((phyError[i]&phyBenign[i]) || ((phyError[i]|phyBenign[i])&~255u)) return false;
             known |= phyError[i];
         }
         return phyVerified && known;
@@ -47,7 +48,7 @@ public:
     unsigned blockers(bool capture=true) const {
         unsigned missing=unavailable;
         if (!capture) return missing&(bandwidth|receiver|display);
-        if ((ldo.address>>16)!=4 || !ldo.exclusive || !ldo.outputOff) missing|=rails;
+        if ((ldo.address>>16)!=4 || !ldo.authority) missing|=rails;
         if (!bankAllowed()) missing|=bankAccess;
         if (!decoderReady()) missing|=phyDecode;
         return missing;
@@ -60,10 +61,10 @@ public:
         return !blockers(capture);
     }
 #if defined(LAPIS_CAMERA_TEST) && !defined(KERNEL) && !defined(__APPLE__)
-    static BoardPolicy model(unsigned blocked=0, unsigned mask=2, unsigned grantedBank=71) {
+    static BoardPolicy model(RailAuthority &authority, unsigned blocked=0, unsigned mask=2, unsigned grantedBank=71) {
         BoardPolicy p;
         p.unavailable=blocked;
-        p.ldo={0x400a0,true,true};
+        p.ldo={0x400a0,&authority};
         p.acl={0x60000050,0x150c7000,0x800,0x820,true,true,true};
         p.phyVerified=true;
         p.bank=grantedBank;

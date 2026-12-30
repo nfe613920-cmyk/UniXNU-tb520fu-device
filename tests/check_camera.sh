@@ -64,10 +64,14 @@ if python3 -B "$dev/scripts/lapis-camera.py" "$vendor" "$out/bad-irq.dtb" "$out/
     exit 1
 fi
 grep -q 'ValueError: SMMU bank interrupt mismatch' "$out/irq.err"
-for case in mm0 ldoi2 handoff channel tbu; do
+for case in mm0 ldoi2 handoff channel tbu peer extra; do
     bad="$out/bad-$case.dtb"
     cp "$dtb" "$bad"
     case "$case" in
+        peer) fdtput -t u "$bad" /soc/qcom,csiphy5@acee000 interrupts 0 90 1
+              reason="LDOI2 shared PHY" ;;
+        extra) fdtput -t x "$bad" /soc unexpected-supply 3aa
+               reason="LDOI2 consumer set" ;;
         channel) fdtput -t u "$bad" /soc/rsc@17a00000/drv@2/channel@0 qcom,tcs-config 2 2 0 2 1 2 3 0 4 1
                  reason="APSS TCS2 active channel" ;;
         tbu) fdtput -t x "$bad" /soc/apps-smmu@15000000/cam_hf_qtb@17d2000 qcom,stream-id-range 840 400

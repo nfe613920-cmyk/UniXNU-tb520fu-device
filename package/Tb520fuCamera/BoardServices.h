@@ -6,7 +6,8 @@
 namespace lapis_camera {
 struct ReceiverReport {
     unsigned slot, rx, rdi, violation, overflow, phy[11];
-    unsigned unknownPhy[11];
+    unsigned unknownPhy[11], errorPhy[11], benignPhy[11];
+    unsigned laneOverflow, crc, ecc, eccWarning, unknownRx, unknownRdi;
     bool fault;
 };
 class BoardServices {
@@ -15,6 +16,7 @@ class BoardServices {
     unsigned token=0, slot=0, mx=0, arc=0;
     unsigned saved[256]{}, pixels[256]{};
     ReceiverReport report{};
+    unsigned railLease=0;
     bool held=false, probe=false;
     bool quiet(bool initial);
     bool acquire(unsigned index,Grant &grant);
@@ -45,6 +47,9 @@ public:
         : services(resources,policy),session(services.callbacks()) {}
     Result probe(unsigned slot, Identity *out=nullptr) { return session.probe(slot,out); }
     Result capture(unsigned slot,const void *&raw) { return session.capture(slot,raw); }
+    bool readRow(unsigned row,uint16_t *dst,unsigned pixels) const {
+        return session.readRow(row,dst,pixels);
+    }
     Result close() { return session.close(); }
     const ReceiverReport &errors() const { return services.errors(); }
 };

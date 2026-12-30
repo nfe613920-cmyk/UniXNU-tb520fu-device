@@ -196,9 +196,10 @@ bool Controller::receiver(const Profile &v, bool arm)
         mapped = false;
         return !lateFault;
     }
-    const unsigned stride = (v.width()*5/4 + 15) & ~15u;
+    const auto format=Raw10::mode(v.slot);
+    const unsigned stride=format.stride();
     // WM frame increment is in 256-byte units. Reserve the complete final unit.
-    const unsigned bytes = (stride*v.height() + 255) & ~255u;
+    const unsigned bytes=format.bytes();
     Buffer b{};
     if (mapped || !hw.route(v.phy, v.mclk) || !hw.mapFrame(stride, v.height(), bytes, b)) return false;
     mapped = true;

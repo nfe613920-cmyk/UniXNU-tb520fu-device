@@ -92,6 +92,20 @@ def check_tree(dtb):
                     get(child, "qcom,init-voltage") == [volts] and get(child, "qcom,set") == [3] and
                     get("/soc/regulator-ocp-notifier", "periph-8c2-supply") == supplies[prop],
                     "LDOI2 constraints")
+    # OCP PPID 0x8c2 identifies SID 8, peripheral 0xc2. An OCP binding
+    # does not grant observer access or certify physical discharge.
+    spmi = "/soc/qcom,spmi@c42d000"
+    require(get(spmi, "qcom,bus-id") == [0] and get(spmi, "qcom,ee") == [0] and
+            get(spmi + "/qcom,pm8550ve@8", "reg") == [8, 0], "LDOI2 PMIC")
+    l2 = supplies["csi-vdd-0p9-supply"]
+    for phy, spi in enumerate((477, 478, 479, 448, 122, 89)):
+        path = f"/soc/qcom,csiphy{phy}@{0xace4000+0x2000*phy:x}"
+        require(get(path, "cell-index") == [phy] and get(path, "interrupts") == [0, spi, 1]
+                and get(path, "csi-vdd-0p9-supply") == l2, "LDOI2 shared PHY")
+    tree = subprocess.check_output(["dtc", "-q", "-q", "-q", "-I", "dtb", "-O", "dts", dtb], text=True)
+    users = [name for name, value in re.findall(r"([\w,.-]+-supply) = <(0x[0-9a-f]+)>;", tree)
+             if int(value, 16) == l2[0]]
+    require(sorted(users) == ["csi-vdd-0p9-supply"]*6 + ["periph-8c2-supply"], "LDOI2 consumer set")
     pmic = "/soc/qcom,qupv3_1_geni_se@ac0000/i2c@a98000/wl2868c@2F"
     enable = get(pmic, "en-gpio")
     require(enable[1:] == [5, 0] and get(pmic, "reg") == [0x2f]
