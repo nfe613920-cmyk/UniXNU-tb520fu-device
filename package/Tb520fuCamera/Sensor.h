@@ -22,6 +22,12 @@ struct Profile {
     unsigned lanes() const { return slot == 2 ? 1 : 4; }
 };
 
+// Only returned after a matching chip/module ID and successful shutdown.
+struct Identity {
+    uint16_t chip, module;
+    uint8_t slot, vendor;
+};
+
 enum class Result { ok, invalid, busy, power, read, identity, configure, receiver, stream, timeout, fault, cleanup };
 
 // Caller serializes operations. acquire() must also exclude other clients of the
@@ -52,8 +58,8 @@ class Sensor {
     bool armed = false, streaming = false;
     bool power(Power step, bool on);
     bool send(Span<Write> table);
-    Result identity();
-    Result powerAndIdentify(unsigned slot);
+    Result identity(Identity *out);
+    Result powerAndIdentify(unsigned slot, Identity *out=nullptr);
     Result unwind(Result status, bool captureDone = false);
 public:
     explicit Sensor(Io &backend) : io(backend) {}
@@ -61,7 +67,7 @@ public:
     Sensor &operator=(const Sensor &) = delete;
     ~Sensor() { stop(); }
     // Powers the selected module, reads IDs only, then powers it down.
-    Result probe(unsigned slot);
+    Result probe(unsigned slot, Identity *out=nullptr);
     Result start(unsigned slot);
     Result capture(unsigned slot);
     Result stop() { return unwind(Result::ok); }

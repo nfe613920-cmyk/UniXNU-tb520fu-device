@@ -15,7 +15,7 @@ struct Owner {
     virtual bool enter(const Profile &, uint8_t &settle, uint8_t &laneMask) = 0;
     virtual bool resources(unsigned mm, unsigned ldo) = 0;
     virtual bool geometry(unsigned id1) = 0;
-    virtual bool aggregate(const uint32_t minimum[5], uint32_t active[5], uint32_t idle[5]) = 0;
+    virtual bool aggregate(unsigned mm0, const uint32_t minimum[5], uint32_t active[5], uint32_t idle[5]) = 0;
     virtual bool bankIrq(unsigned bank, bool install) = 0;
     virtual bool fenceWriters() = 0;
     virtual bool indicated() = 0;
@@ -87,8 +87,15 @@ class Hardware final : public Platform {
     bool source(unsigned offset, unsigned value);
     bool gate(unsigned offset);
     bool pll();
-    bool send(const unsigned *, const unsigned *, unsigned n);
-    bool vote(bool on);
+    bool setRail(bool on);
+    bool sendLocked(const unsigned *, const unsigned *, unsigned n);
+    unsigned pendingRead=0, savedWait=0;
+    bool finishReadLocked();
+    bool recoverRead();
+    bool readLocked(unsigned address, unsigned &data);
+    bool readMm0Locked(unsigned &vote);
+    bool raiseLocked(const unsigned *minimum, const unsigned *levels);
+    bool restoreVotes();
     bool allowed(unsigned a) const;
     bool claim(const Profile &) final;
     bool powerUp() final;

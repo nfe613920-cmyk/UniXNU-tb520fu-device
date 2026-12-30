@@ -108,6 +108,9 @@ int main()
         Fake wrong;
         wrong.wrongId = true;
         Sensor reject(wrong);
+        Identity stale{1,2,3,4};
+        assert(reject.probe(slot,&stale)==Result::identity && !stale.chip && !stale.module &&
+               !stale.slot && !stale.vendor && !wrong.held && !wrong.writes);
         assert(reject.start(slot) == Result::identity && !wrong.writes && !wrong.held);
         if (slot == 1) {
             wrong.wrongId = false;

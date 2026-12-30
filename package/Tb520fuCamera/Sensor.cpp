@@ -17,19 +17,22 @@ bool Sensor::power(Power s, bool on)
     return io.ldo(s.kind - 12, on);
 }
 
-Result Sensor::identity()
+Result Sensor::identity(Identity *out)
 {
     uint8_t bytes[2] = {};
     if (!io.read(p->sid, p->idReg, bytes, 2)) return Result::read;
     unsigned id = (unsigned(bytes[0]) << 8) | bytes[1];
+    uint16_t chip=uint16_t(id);
+    uint8_t vendor=0;
     if (p->slot == 1) {
         if (id != 0x13a2) return Result::identity;
         // cam_sensor_match_id compares chip ID to module ID minus EEPROM[0x18].
-        uint8_t vendor = 0;
         if (!io.read(0x50, 0x18, &vendor, 1)) return Result::read;
         id += vendor;
     }
-    return id == p->moduleId ? Result::ok : Result::identity;
+    if (id!=p->moduleId) return Result::identity;
+    if (out) *out={chip,p->moduleId,p->slot,vendor};
+    return Result::ok;
 }
 
 bool Sensor::send(Span<Write> table)
@@ -41,7 +44,7 @@ bool Sensor::send(Span<Write> table)
     return true;
 }
 
-Result Sensor::powerAndIdentify(unsigned slot)
+Result Sensor::powerAndIdentify(unsigned slot, Identity *out)
 {
     if (slot >= sizeof(profiles)/sizeof(*profiles)) return Result::invalid;
     if (p || !io.acquire(*profiles[slot])) return Result::busy;
@@ -52,14 +55,18 @@ Result Sensor::powerAndIdentify(unsigned slot)
         if (!power(s, true)) return unwind(Result::power);
         io.delayUs(s.ms * 1000u);
     }
-    Result status = identity();
+    Result status = identity(out);
     return status == Result::ok ? status : unwind(status);
 }
 
-Result Sensor::probe(unsigned slot)
+Result Sensor::probe(unsigned slot, Identity *out)
 {
-    Result status = powerAndIdentify(slot);
-    return status == Result::ok ? stop() : status;
+    if (out) *out={};
+    Identity verified{};
+    Result status=powerAndIdentify(slot,&verified);
+    if (status==Result::ok) status=stop();
+    if (status==Result::ok && out) *out=verified;
+    return status;
 }
 
 Result Sensor::start(unsigned slot)

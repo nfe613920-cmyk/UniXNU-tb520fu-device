@@ -64,11 +64,11 @@ bool ServiceOwner::enter(const Profile &p, uint8_t &settle, uint8_t &lanes)
     return true;
 }
 
-bool ServiceOwner::aggregate(const unsigned minimum[5], unsigned active[5], unsigned idle[5])
+bool ServiceOwner::aggregate(unsigned mm0, const unsigned minimum[5], unsigned active[5], unsigned idle[5])
 {
     if (!token || !services.visible(services.cookie,token)) return false;
     for (unsigned i=0;i<5;++i) {
-        unsigned a=minimum[i], b=grant.other[i];
+        unsigned a=minimum[i], b=i==4 ? mm0 : grant.other[i];
         idle[i]=b;
         if (i<3) {
             if (a>=16 || b>=16) return false;

@@ -43,7 +43,7 @@ class BoardCamera final {
 public:
     explicit BoardCamera(const BoardPolicy &policy)
         : services(resources,policy),session(services.callbacks()) {}
-    Result probe(unsigned slot) { return session.probe(slot); }
+    Result probe(unsigned slot, Identity *out=nullptr) { return session.probe(slot,out); }
     Result capture(unsigned slot,const void *&raw) { return session.capture(slot,raw); }
     Result close() { return session.close(); }
     const ReceiverReport &errors() const { return services.errors(); }

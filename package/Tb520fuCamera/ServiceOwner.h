@@ -6,7 +6,7 @@ namespace lapis_camera {
 // Issued by the trusted board service only. Pin all other voters' aggregate
 // through release. Bank and level IRQ must be dedicated for the boot lifetime.
 struct Grant {
-    unsigned other[5]; // ARC indices (MXC, MMCX, MX), BCM words (MM1, MM0)
+    unsigned other[4]; // ARC indices (MXC, MMCX, MX), MM1. MM0 comes from RPMh.
     unsigned bank;
     uint8_t settle, lanes;
     bool exclusive, ldoi2Idle, ldoi3Ready, irqsQuiesced, dedicatedBank;
@@ -47,7 +47,7 @@ public:
     bool geometry(unsigned id1) final {
         return token && !probe && id1 && id1==grant.layout;
     }
-    bool aggregate(const uint32_t minimum[5], uint32_t active[5], uint32_t idle[5]) final;
+    bool aggregate(unsigned mm0, const uint32_t minimum[5], uint32_t active[5], uint32_t idle[5]) final;
     bool bankIrq(unsigned bank, bool install) final;
     bool fenceWriters() final;
     bool indicated() final;

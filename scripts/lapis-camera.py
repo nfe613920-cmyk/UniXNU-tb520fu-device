@@ -62,8 +62,18 @@ def check_tree(dtb):
         require(get(f"/soc/qcom,{node}@acca000", "interrupts") == [0, spi, 1], "receiver SPI")
     require(get(ife, "cam-smmu-label", "s") == ["ife", "sfe"] and
             get(smmu, "qcom,handoff-smrs") == [0x1c00, 2], "SMMU handoff")
+    # The camera HF TBU routes these SIDs. Its range and the separate
+    # secure proxy do not confer APSS context bank access.
+    tbu = smmu + "/cam_hf_qtb@17d2000"
+    secure = "/soc/qcom,cam_smmu/msm_cam_smmu_secure"
+    require(get(tbu, "qcom,stream-id-range") == [0x800, 0x400] and
+            get(tbu, "qcom,iova-width") == [36] and
+            get(secure, "cam-smmu-label", "s") == ["cam-secure"] and
+            get(secure, "qti,smmu-proxy-cb-id") == [0], "Camera TBU and secure proxy")
     drv = "/soc/rsc@17a00000/drv@2"
     noc = "/soc/interconnect@1780000"
+    require(get(drv + "/channel@0", "qcom,tcs-config") == [2, 3, 0, 2, 1, 2, 3, 0, 4, 1],
+            "APSS TCS2 active channel")
     voters = get(noc, "qcom,bcm-voters")
     require(get(drv, "qcom,drv-id") == [2] and get(drv, "qcom,tcs-offset") == [0xd00] and
             get(noc, "qcom,bcm-voter-names", "s") == ["hlos", "disp", "cam_ife_0", "cam_ife_1", "cam_ife_2"]

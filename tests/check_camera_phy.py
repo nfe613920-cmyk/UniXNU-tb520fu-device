@@ -44,10 +44,15 @@ require(struct.unpack_from("<I", data, 0x7d70c)[0] == 11, "IRQ count")
 sym, names = section(ko, b".symtab"), section(ko, b".strtab")
 calls = {}
 for pc, info, _ in struct.iter_unpack("<QQq", section(ko, b".rela.text")):
-    if 0x158104 <= pc < 0x1581ac and info & 0xffffffff == 283:  # R_AARCH64_CALL26
+    if info & 0xffffffff != 283:  # R_AARCH64_CALL26
+        continue
+    if 0x1546ac <= pc < 0x154830 or 0x158104 <= pc < 0x1581ac or pc in (0x146414, 0x146474):
         pos, = struct.unpack_from("<I", sym, (info >> 32)*24)
         calls[pc] = names[pos:names.index(0, pos)]
-require(calls == {0x158138: b"cam_csiphy_common_status_reg_dump", 0x15814c: b"cam_io_w_mb",
+require(calls == {0x146414: b"cam_cpas_start", 0x146474: b"cam_soc_util_enable_platform_resource",
+                  0x154718: b"cam_print_log", 0x15476c: b"cam_print_log", 0x15478c: b"cam_io_r",
+                  0x1547a8: b"cam_io_w_mb", 0x154804: b"cam_print_log",
+                  0x158138: b"cam_csiphy_common_status_reg_dump", 0x15814c: b"cam_io_w_mb",
                   0x15815c: b"cam_io_w_mb", 0x158184: b"cam_print_log"}, "CSIPHY IRQ dispatch")
 # These enable events, including potentially benign transitions. Never copy
 # these words to the error classifier.

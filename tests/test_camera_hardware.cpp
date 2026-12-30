@@ -25,7 +25,9 @@ void *context;
 struct ModelBus final : Machine, Owner {
     std::map<unsigned,unsigned> regs;
     bool integrated=false, mappedReceiver=false;
-    unsigned mm0=0;
+    unsigned mm0=0, reads=0, writes=0, altered=0, response=0;
+    unsigned vrm=0, railReads=0;
+    bool noReply=false, incomplete=false, lateRead=false;
     unsigned slot, port, opened=0, allocations=0, polls=0, shared=0, releases=0, enables=0;
     bool held=false, irqOn=false, dataReady=false, tablesReady=false, cpu=false;
     bool streaming=false, fenced=false, locked=false;
@@ -56,8 +58,9 @@ struct ModelBus final : Machine, Owner {
     }
     bool resources(unsigned mm,unsigned ldo) override { return mm==0x50080 && (!ldo || ldo==0x400a0); }
     bool geometry(unsigned id1) override { return id1==0x60000050; }
-    bool aggregate(const unsigned *v,unsigned *active,unsigned *idle) override {
+    bool aggregate(unsigned mm, const unsigned *v,unsigned *active,unsigned *idle) override {
         for (unsigned i=0;i<5;++i) { active[i]=v[i]; idle[i]=i<3 ? 0 : 0x40000000; }
+        idle[4]=mm;
         return fail!=noSupply;
     }
     bool bankIrq(unsigned b,bool on) override {
@@ -166,9 +169,29 @@ struct ModelBus final : Machine, Owner {
             if (a==sm+0x844 && v && fail==failedRoute) return;
         }
         if (a==0xf105004 && (v&2)) ++enables;
+        if (a==own+0x3c) assert(regs[own+0x34]==0x10108);
         if (a==tcs+8) regs[tcs+4]&=~v;
         if (a==own+0x24 && (v&(1<<24))) {
             assert(locked && !shared && (regs[tcs]&4));
+            if (regs[own+0x34]==0x108) {
+                assert(regs[own+0x2c]==1 && regs[own+0x20]==1);
+                if (regs[own+0x38]==0x400a4) {
+                    ++railReads;
+                    regs[own+0x44]=vrm;
+                    regs[own+0x40]=0x10100;
+                    regs[tcs+4]|=4;
+                    return;
+                }
+                assert(regs[own+0x38]==0x50080);
+                ++reads;
+                regs[own+0x44]=reads==altered ? response : mm0&0xfffffff;
+                regs[own+0x40]=incomplete ? 0x100 : 0x10100;
+                if (lateRead) regs[own+0x28]=0;
+                else if (!noReply) regs[tcs+4]|=4;
+                return;
+            }
+            assert(regs[own+0x34]==0x10108);
+            ++writes;
             if (current && !enables && regs[own+0x38]==0x30000)
                 assert(regs[own+0x3c]==2 && regs[own+0x54]==1);
             if (current && !integrated && !enables && regs[own+0x38]==0x50060) {
@@ -177,7 +200,8 @@ struct ModelBus final : Machine, Owner {
             if (regs[own+0x38]==0x50060) mm0=regs[own+0x54];
             regs[tcs+4]=4;
             for (unsigned i=0;i<3;++i) regs[own+0x40+24*i]=0x10100;
-            if (regs[own+0x38]==0x400a4 && !regs[own+0x3c]) ++releases;
+            if (regs[own+0x38]==0x400a8) vrm=regs[own+0x6c];
+            if (regs[own+0x38]==0x400a4 && !regs[own+0x3c]) { vrm=0; ++releases; }
         }
         if (a==cc+4) regs[cc]=(regs[cc]&~0x80000000u)|
             ((v && fail!=pllTimeout) ? 0x80000000 : 0);
@@ -269,15 +293,16 @@ static void checkService()
         mode=Mode(n);
         if (mode==attachFail && slot) continue;
         ModelBus bus(slot,good);
+        bus.mm0=0x60004040;
         current=&bus;
         Services services{
             &bus,
             [](void *,unsigned s,Grant &g) {
                 assert(!current->held && current->slot==s);
-                g={{2,0,1,0x60100001,0x60004040},71,BoardPolicy::settle(s),BoardPolicy::lanes(s),
+                g={{2,0,1,0x60100001},71,BoardPolicy::settle(s),BoardPolicy::lanes(s),
                    true,true,true,true,true,false,0x50080,0x400a0,0x60000050};
                 if (mode==shared) g.ldoi2Idle=false;
-                if (mode==badVote) g.other[4]=0xffffffff;
+                if (mode==badVote) g.other[3]=0xffffffff;
                 return current->held=true;
             },
             [](void *) { assert(!shown); current->leave(); },
@@ -377,14 +402,9 @@ static void boardChecks()
     assert(cfg.ready() && !BoardPolicy::platform().ready());
     for (unsigned bit=1;bit<=BoardPolicy::bankAccess;bit<<=1)
         assert(!BoardPolicy::model(bit).ready());
-    assert(!BoardPolicy::model(0,2,0xffffffff).ready());
-    assert(!BoardPolicy::model(0,2,0x40000001).ready());
+    assert(BoardPolicy::platform().ready(false));
     auto bad=cfg;
-    bad.mm.drv=1;
-    assert(!bad.ready(false));
-    bad=cfg; bad.mm.original=false;
-    assert(!bad.ready(false));
-    for (auto field:{&cfg.ldo.outputOff,&cfg.ldo.voteOff,&cfg.ldo.exclusive,
+    for (auto field:{&cfg.ldo.outputOff,&cfg.ldo.exclusive,
                      &cfg.acl.apssContextRW,&cfg.acl.ttbr0RW64,&cfg.acl.ttbr1RW64,&cfg.phyVerified}) {
         *field=false;
         assert(!cfg.ready() && cfg.ready(false));
@@ -428,8 +448,8 @@ static void boardChecks()
     b.fail=good;
     BoardServices production(b,BoardPolicy::platform());
     assert(!production.callbacks().reserve(&production,0,g) && !b.opened && !b.locked);
-    assert(!BoardPolicy::model(0,2,0x40000000,4).ready());
-    assert(!BoardPolicy::model(0,2,0x40000000,96).ready());
+    assert(!BoardPolicy::model(0,2,4).ready());
+    assert(!BoardPolicy::model(0,2,96).ready());
     auto unknown=BoardPolicy::model(0,0);
     BoardServices invalid(b,unknown);
     assert(!invalid.callbacks().reserve(&invalid,0,g));
@@ -445,9 +465,8 @@ static void boardChecks()
     b.regs[cb]=1;
     assert(!s.reserve(s.cookie,0,g) && lapis_camera_reserved_bank()==~0u);
     b.regs[cb]=0;
-    for (unsigned which=0;which<3;++which) {
+    for (unsigned which=1;which<3;++which) {
         bad=cfg;
-        if (!which) bad.mm.address+=32;
         if (which==1) bad.ldo.address+=32;
         if (which==2) bad.acl.id1++;
         BoardServices mismatch(b,bad);
@@ -535,12 +554,11 @@ static void boardChecks()
     b.regs[ife+0x9c]=0;
     for (unsigned i=0;i<3;++i) for (unsigned step=0;step<4;++step) {
         bool probing=step==0;
-        auto policy=BoardPolicy::model(probing ? BoardPolicy::rails|BoardPolicy::phyDecode|BoardPolicy::bankAccess : 0,
-                                       probing ? 0 : 2,baseline);
-        if (probing) policy.ldo={};
+        auto policy=probing ? BoardPolicy::platform() : BoardPolicy::model();
         if (step==1) policy.phyBenign[10]=0x40; // synthetic classification only
         assert(policy.ready(false) && policy.ready()!=probing);
         ModelBus bus(i,step==3 ? releaseBusy : good);
+        bus.mm0=baseline;
         bus.integrated=bus.held=true;
         b.mappedReceiver=false;
         current=&bus;
@@ -553,10 +571,16 @@ static void boardChecks()
         Sensor sensor(controller);
         unsigned status=(i==0 ? 0xacec000 : i==1 ? 0xace4000 : 0xace6000)+0x10b0+40;
         if (step==1 || step==2) b.regs[status]=0x40;
-        auto result=probing ? sensor.probe(i) : sensor.capture(i);
+        Identity id{};
+        auto result=probing ? sensor.probe(i,&id) : sensor.capture(i);
+        assert(probing ? !bus.railReads : bus.railReads>=3);
         if (probing) {
             assert(result==Result::ok && !bus.mappedReceiver && !b.mappedReceiver);
             assert(!bus.allocations && !bus.polls && !bus.releases);
+            assert(bus.reads==5 && bus.writes==4);
+            const unsigned chips[]={0x13a0,0x13a2,0xeb52};
+            assert(id.slot==i && id.chip==chips[i] && id.vendor==(i==1 ? 11 : 0));
+            assert(id.module==id.chip+id.vendor);
         } else if (step==1) {
             assert(result==Result::ok && bus.cpu && bus.polls==1 && hw.data());
             assert(concrete.errors().phy[10]==0x40 && !concrete.errors().unknownPhy[10]);
@@ -580,10 +604,79 @@ static void boardChecks()
             }
         }
         assert(!bus.allocations && !b.opened && !bus.opened && !bus.irqOn && bus.mm0==baseline);
+        assert(!bus.vrm && (probing || bus.railReads==4));
         LapisDisplayWriter resumed;
         assert(resumed);
         current=nullptr;
     }
+    // Probe with the real platform policy. No supplied MM0 word or DMA grant.
+    for (unsigned n=0;n<12;++n) {
+        ModelBus bus(0,good);
+        bus.held=bus.integrated=true;
+        bus.regs[own+0x20]=0x88;
+        bus.regs[tcs]=0x10;
+        bus.regs[own+0x44]=0x1234; // stale response
+        bus.mm0=n==0 ? 0x40000000 : 0x60004040;
+        if (n==1) bus.noReply=true;
+        if (n==2) bus.incomplete=true;
+        if (n==3) bus.regs[tcs+4]=4;
+        if (n>=4 && n<=8) {
+            bus.altered=n-3;
+            bus.response=n==4 ? ~0u : 0x42;
+        }
+        if (n==9) bus.mm0=0x6fffffff;
+        if (n==10) bus.vrm=1;
+        if (n==11) bus.vrm=~0u;
+        unsigned saved=bus.mm0;
+        current=&bus;
+        BoardServices concrete(b,n<10 ? BoardPolicy::platform() : BoardPolicy::model());
+        ServiceOwner lease(bus,concrete.callbacks());
+        lease.setProbe(n<10);
+        Hardware hw(bus,lease);
+        Board controller(hw);
+        Sensor sensor(controller);
+        Identity id{1,2,3,4};
+        auto r=n<10 ? sensor.probe(0,&id) : sensor.capture(0);
+        if (n==0 || n==9) {
+            assert(r==Result::ok && id.chip==0x13a0 && bus.reads==5);
+        } else {
+            assert(r!=Result::ok && (bus.enables!=0)==(n==7 || n==8));
+            if (n<10) assert(!id.chip && !id.module && !id.vendor && !id.slot);
+            if (n<=5 || n>=10) assert(!bus.writes);
+            if (n==7 || n==8) {
+                assert(r==Result::cleanup && !lapis_camera_writer_enter());
+                assert(bus.writes==(n==7 ? 2u : 3u));
+                assert(sensor.stop()==Result::ok);
+            }
+        }
+        assert(!bus.locked && !bus.opened && !b.opened && bus.mm0==saved);
+        assert(bus.regs[tcs]==0x10 && bus.regs[own+0x20]==0x88 && !bus.regs[own+0x2c]);
+        assert(bus.railReads==unsigned(n>=10));
+        current=nullptr;
+    }
+    {
+        ModelBus bus(0,good);
+        bus.held=bus.integrated=bus.lateRead=true;
+        bus.regs[own+0x20]=0x80;
+        current=&bus;
+        BoardServices concrete(b,BoardPolicy::platform());
+        ServiceOwner lease(bus,concrete.callbacks());
+        lease.setProbe(true);
+        Hardware hw(bus,lease);
+        Board controller(hw);
+        Sensor sensor(controller);
+        assert(sensor.probe(0)==Result::cleanup && !bus.writes && !bus.enables);
+        assert(!lapis_camera_writer_enter() && sensor.stop()==Result::cleanup);
+        bus.regs[own+0x28]=1;
+        bus.regs[tcs+4]=4;
+        bus.regs[own+0x38]=0x50060;
+        assert(sensor.stop()==Result::cleanup && bus.regs[own+0x2c]==1);
+        bus.regs[own+0x38]=0x50080;
+        assert(sensor.stop()==Result::ok && bus.regs[own+0x20]==0x80 && !bus.regs[tcs+4]);
+        assert(!bus.opened && !b.opened && !bus.locked);
+        current=nullptr;
+    }
+    puts("MM0 zero/max, stale IRQ, missing or changing votes, rollback retry and LDOI2 veto passed");
     puts("Integrated three probes and three RAW10 frames, unknown PHY veto, RPMh retry and GOP release passed");
     printf("Board services: GOP readback, edge timeout/wrap, votes, bank exclusion and 15 receiver faults passed\n");
 }

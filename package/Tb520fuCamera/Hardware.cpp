@@ -105,9 +105,26 @@ bool Hardware::restore(unsigned limit)
     return true;
 }
 
-bool Hardware::send(const unsigned *a, const unsigned *v, unsigned n)
+bool Hardware::setRail(bool on)
 {
     if (!m.lock(Shared::rpmh)) return false;
+    const unsigned a[]={addr[5]+8,addr[5],addr[5]+4}, v[]={7,880,unsigned(on)};
+    unsigned check;
+    bool ok=false;
+    // Recheck immediately before enabling. Never undo another client's vote.
+    if (!on || (readLocked(a[2],check) && !check)) {
+        rail=true; // a timed-out request may have reached the VRM
+        ok=(on ? sendLocked(a,v,3) : sendLocked(a+2,v+2,1)) &&
+           readLocked(a[2],check) && check==unsigned(on);
+        if (ok) rail=on;
+    }
+    m.unlock(Shared::rpmh);
+    return ok;
+}
+
+bool Hardware::sendLocked(const unsigned *a, const unsigned *v, unsigned n)
+{
+    if (pendingRead || m.get(rsc)!=0x30200 || m.get(rsc+12)!=0x800c8104) return false;
     const auto l=qcom_rsc_layout(m.get(rsc));
     constexpr unsigned bit=4;
     const unsigned own=tcs+2*l.tcs_stride, wait=m.get(own+l.wait_for_cmpl);
@@ -131,13 +148,111 @@ bool Hardware::send(const unsigned *a, const unsigned *v, unsigned n)
             if (m.irq(bit,before)==~0u) ok=false;
         }
     }
+    return ok;
+}
+
+// If the read times out while busy, keep the lease. A later close may
+// reclaim only the same completed request, never an unrelated transaction.
+bool Hardware::finishReadLocked()
+{
+    constexpr unsigned own=tcs+2*672;
+    if (m.get(own+0x28)!=1) return false;
+    m.put(own+0x24,1<<16);
+    m.put(tcs+8,4);
+    m.put(own+0x24,0);
+    m.put(own+0x2c,0);
+    m.put(own+0x20,savedWait);
+    if ((m.get(tcs+4)&4) || m.get(own+0x24) || m.get(own+0x2c) ||
+        m.get(own+0x20)!=savedWait) return false;
+    pendingRead=0;
+    return true;
+}
+
+bool Hardware::recoverRead()
+{
+    if (!pendingRead) return true;
+    if (!m.lock(Shared::rpmh)) return false;
+    constexpr unsigned own=tcs+2*672;
+    bool ok=m.get(rsc)==0x30200 && m.get(own+0x34)==0x108 &&
+            m.get(own+0x38)==pendingRead && m.get(own+0x2c)==1 &&
+            (m.get(tcs+4)&4) && m.get(own+0x40)==0x10100 && finishReadLocked();
     m.unlock(Shared::rpmh);
     return ok;
 }
-bool Hardware::vote(bool on)
+
+// Linux rpmh-rsc.c (RSC 3.2) and bcm-voter.c qcom_icc_bcm_get_bw.
+// Active-only READ, length 8, response requested. Never write CMD_DATA.
+// Consume RESP_DATA only after a fresh completion, before clearing TCS2.
+bool Hardware::readLocked(unsigned address, unsigned &data)
 {
-    const unsigned *v=on ? active : idle;
-    return send(addr,v,3) && send(addr+3,v+3,2);
+    constexpr unsigned own=tcs+2*672, bit=4;
+    if (pendingRead || m.get(rsc)!=0x30200 || m.get(rsc+12)!=0x800c8104 ||
+        (m.get(tcs+4)&bit) || m.get(own+0x28)!=1 || m.get(own+0x24) ||
+        m.get(own+0x2c)) return false;
+    unsigned wait=m.get(own+0x20);
+    if (wait==~0u) return false;
+    unsigned before=m.irq(bit,bit);
+    if (before==~0u) return false;
+    pendingRead=address;
+    savedWait=wait;
+    m.put(own+0x34,0x108);
+    m.put(own+0x38,address);
+    m.put(own+0x20,1);
+    m.put(own+0x2c,1);
+    bool ok=m.get(own+0x34)==0x108 && m.get(own+0x38)==address &&
+            m.get(own+0x2c)==1 && !(m.get(tcs+4)&bit);
+    if (ok) {
+        m.put(own+0x24,1<<16);
+        m.put(own+0x24,0x1010000);
+        ok=poll(tcs+4,bit,bit) && m.get(tcs+4)!=~0u &&
+           poll(own+0x28,~0u,1) && m.get(own+0x40)==0x10100;
+    }
+    unsigned raw=ok ? m.get(own+0x44) : ~0u;
+    ok=finishReadLocked() && ok;
+    if (m.irq(bit,before)==~0u || !ok || raw==~0u) return false;
+    data=raw;
+    return true;
+}
+
+bool Hardware::readMm0Locked(unsigned &vote)
+{
+    unsigned raw;
+    if ((addr[4]>>16)!=5 || !readLocked(addr[4],raw) || (raw&0x90000000)) return false;
+    // Preserve both 14-bit vote fields. COMMIT and VALID are command
+    // metadata, regenerated for a standalone BCM commit as in tcs_cmd_gen.
+    unsigned xy=raw&0x0fffffff;
+    vote=xy ? 0x60000000|xy : 0x40000000;
+    return true;
+}
+
+bool Hardware::restoreVotes()
+{
+    if (!m.lock(Shared::rpmh)) return false;
+    unsigned now;
+    // A failed write may have landed. Never replace an unexpected third vote.
+    bool ok=readMm0Locked(now) && (now==active[4] || now==idle[4]) &&
+            sendLocked(addr+3,idle+3,2) && readMm0Locked(now) && now==idle[4] &&
+            sendLocked(addr,idle,3);
+    m.unlock(Shared::rpmh);
+    return ok;
+}
+
+bool Hardware::raiseLocked(const unsigned *minimum, const unsigned *levels)
+{
+    // VRM ENABLE is the APSS vote only. The policy separately checks
+    // exclusive ownership and physical output. CCI probes never read VRM.
+    unsigned original, check;
+    if (settle && ((addr[5]>>16)!=4 || !readLocked(addr[5]+4,check) || check)) return false;
+    if (!readMm0Locked(original) || !readMm0Locked(check) || original!=check ||
+        !owner.aggregate(original,minimum,active,idle) || idle[4]!=original) return false;
+    for (unsigned i=0;i<3;++i)
+        if (active[i]<minimum[i] || active[i]<idle[i] || active[i]>=levels[i]) return false;
+    for (unsigned i=3;i<5;++i)
+        if ((active[i]&0x60000000)!=0x60000000 || (active[i]&0x3fff)<32 ||
+            ((active[i]>>14)&0x3fff)<32) return false;
+    votes=true;
+    return sendLocked(addr,active,3) && sendLocked(addr+3,active+3,2) &&
+           readMm0Locked(check) && check==active[4];
 }
 
 bool Hardware::powerUp()
@@ -156,14 +271,10 @@ bool Hardware::powerUp()
         addr[i]=res.address;
         for (unsigned j=0;j<i;++j) if (addr[j]==addr[i]) return false;
     }
-    if (!owner.resources(addr[4],settle ? addr[5] : 0) || !owner.aggregate(minimum,active,idle)) return false;
-    for (unsigned i=0;i<3;++i)
-        if (active[i]<minimum[i] || active[i]<idle[i] || active[i]>=levels[i]) return false;
-    for (unsigned i=3;i<5;++i)
-        if ((active[i]&0x60000000)!=0x60000000 || (active[i]&0x3fff)<32 ||
-            ((active[i]>>14)&0x3fff)<32) return false;
-    votes=true;
-    if (!vote(true)) return false;
+    if (!owner.resources(addr[4],settle ? addr[5] : 0) || !m.lock(Shared::rpmh)) return false;
+    bool raised=raiseLocked(minimum,levels);
+    m.unlock(Shared::rpmh);
+    if (!raised) return false;
     constexpr unsigned branches[]={4,0x28,8,12,16,0x1c};
     for (auto off:branches)
         if (!change(0x126000+off,off==4 || off==0x28 ? 1 : 3,1)) return false;
@@ -237,9 +348,7 @@ bool Hardware::route(unsigned n, unsigned clk)
     if (!permitted() || n!=p->phy || clk!=p->mclk ||
         settle!=BoardPolicy::settle(p->slot) || lanes!=BoardPolicy::lanes(p->slot))
         return false;
-    const unsigned a[]={addr[5]+8,addr[5],addr[5]+4}, v[]={7,880,1};
-    rail=true;
-    if (!send(a,v,3)) return false;
+    if (!setRail(true)) return false;
     m.delay(1000);
     if (n==4 && !change(cpas+0x1e0,0x101,0)) return false;
     const unsigned timer=0x150e4+n*32;
@@ -269,18 +378,13 @@ bool Hardware::drain()
 }
 bool Hardware::stopFabric()
 {
-    if (dma.pending() && !drain()) return false;
+    if (!recoverRead() || (dma.pending() && !drain())) return false;
     if (!restore(boundary)) return false;
-    if (rail) {
-        unsigned a=addr[5]+4, v=0;
-        if (!send(&a,&v,1)) return false;
-        rail=false;
-    }
-    return true;
+    return !rail || setRail(false);
 }
 bool Hardware::relinquish(bool keepFrame)
 {
-    if (dma.pending() || rail || !restore(0) || (votes && !vote(false))) return false;
+    if (!recoverRead() || dma.pending() || rail || !restore(0) || (votes && !restoreVotes())) return false;
     votes=false;
     if (keepFrame && !permitted()) return false;
     if (!keepFrame) dma.discard();

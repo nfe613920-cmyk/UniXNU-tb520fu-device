@@ -15,7 +15,7 @@ class Session final {
     Sensor sensor;
 public:
     explicit Session(const Services &services);
-    Result probe(unsigned slot);
+    Result probe(unsigned slot, Identity *out=nullptr);
     Result capture(unsigned slot, const void *&raw);
     Result close();
 };

@@ -11,15 +11,11 @@ class BoardPolicy final {
 #if defined(LAPIS_CAMERA_TEST) && !defined(KERNEL) && !defined(__APPLE__)
 public:
 #endif
-    // Only a trusted, boot-local owner can supply these records. Unknown
-    // is distinct from an explicit off state or a zero bandwidth vote.
-    struct {
-        unsigned drv, address, word;
-        bool original;
-    } mm{};
+    // MM0 is sampled inside the TCS2 critical section, never supplied
+    // by policy. The remaining capture credentials require a trusted owner.
     struct {
         unsigned address;
-        bool exclusive, voteOff, outputOff;
+        bool exclusive, outputOff;
     } ldo{};
     struct {
         unsigned id1, context, sid0, sid1;
@@ -50,11 +46,8 @@ public:
     static BoardPolicy platform() { return BoardPolicy(); }
     unsigned blockers(bool capture=true) const {
         unsigned missing=unavailable;
-        if (!mm.original || mm.drv!=2 || (mm.address>>16)!=5 ||
-            (mm.word&0xd0000000u)!=0x40000000u ||
-            ((mm.word&0xfffffff) && !(mm.word&0x20000000))) missing|=bandwidth;
         if (!capture) return missing&(bandwidth|receiver|display);
-        if ((ldo.address>>16)!=4 || !ldo.exclusive || !ldo.voteOff || !ldo.outputOff) missing|=rails;
+        if ((ldo.address>>16)!=4 || !ldo.exclusive || !ldo.outputOff) missing|=rails;
         if (!bankAllowed()) missing|=bankAccess;
         if (!decoderReady()) missing|=phyDecode;
         return missing;
@@ -67,11 +60,10 @@ public:
         return !blockers(capture);
     }
 #if defined(LAPIS_CAMERA_TEST) && !defined(KERNEL) && !defined(__APPLE__)
-    static BoardPolicy model(unsigned blocked=0, unsigned mask=2, unsigned vote=0x40000000, unsigned grantedBank=71) {
+    static BoardPolicy model(unsigned blocked=0, unsigned mask=2, unsigned grantedBank=71) {
         BoardPolicy p;
         p.unavailable=blocked;
-        p.mm={2,0x50080,vote,true};
-        p.ldo={0x400a0,true,true,true};
+        p.ldo={0x400a0,true,true};
         p.acl={0x60000050,0x150c7000,0x800,0x820,true,true,true};
         p.phyVerified=true;
         p.bank=grantedBank;

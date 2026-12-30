@@ -1,4 +1,4 @@
-# TB520FU 三摄控制（dev，B-171）
+# TB520FU 三摄控制（dev，B-173）
 
 开发验证内核已离线链接相机和只读 IOKit 登记服务。未在实机运行，没有开机探测、采集或应用预览。只支持 HA2437CC 上 Android 相机服务加载的这组三个模组。其他批次不要直接使用。
 
@@ -21,7 +21,7 @@
 从工作区根运行，选择新的输出目录。第一步需要 B165/dlkm/lib/modules/camera.ko 、本地 CamX、build/PixelOS-1128/vendor_boot.img 与 liblz4.so.1。后两步使用现有 dual 目录的 dev XNU 目标、编译记录和链接归档。
 
 ```bash
-out=build/tb520fu-dev/B171-check
+out=build/tb520fu-dev/B173-check
 bash work/tb520fu/tests/check_camera.sh "$out"
 python3 -B work/tb520fu/tests/build_camera_objects.py "$out"
 python3 -B work/tb520fu/tests/link_camera_kernel.py "$out"
@@ -85,3 +85,11 @@ BoardCamera 用独立 XnuMachine 保持指示与诊断窗口，直至 Session �
 - camera.ko 的 cam_csiphy_irq 调用状态转储和应答。11 个 IRQ 使能字没有提供逐位错误语义。策略区分正常、错误与未分类事件，掩码冲突拒绝申请，未知事件和错误都拒帧。主机中的分类只用于测试。
 - SMMU handoff-smrs 为 0x1c00/2，IFE/SFE 对应 0x800/0x820。校验授权的 ID1、上下文物理地址、SID、APSS 上下文读写和 TTBR0/1 原生 64 位读写许可。申请与 DMA 映射前均复核 ID1。模拟 bank 71 仅为测试值。实际授权须来自平台 XPU 配置或可信交接，不能用空闲 bank、IRQ 数量或访问试探替代。
 - 沿用 B-171 的三步测试，输出到新的 build/tb520fu-dev/B172/final。增加设备树篡改拒绝、权限缺失、资源错配及相同模拟事件在不同分类下的交帧检查。未接通量产凭据来源、设备探测或预览。
+
+## B-173　MM0 读回和身份探测（仅离线）
+
+- 静态 ProbeBlockers=0，采集 PolicyBlockers=0x31。CameraState 保持 offline，CaptureEnabled=false。没有自动探测、外部控制入口或硬件实测。内部串行调用 BoardCamera::probe(slot, &id)，只有 Result::ok 才交付芯片、模块、槽号及前摄 EEPROM 厂商字节。退出异常时输出清零，调用者须保留对象并重试 close()。
+- 原因与来源。PixelOS camera.ko 的 cam_cci_init 先调用 cam_cpas_start，再启用平台资源，不能仅凭探测不传帧就跳过带宽管理。参考 Linux [RPMh RSC](https://github.com/torvalds/linux/blob/master/drivers/soc/qcom/rpmh-rsc.c)、[BCM voter](https://github.com/torvalds/linux/blob/master/drivers/interconnect/qcom/bcm-voter.c) 与 [VRM](https://github.com/torvalds/linux/blob/master/drivers/regulator/qcom-rpmh-regulator.c)。仅使用本板 CMD DB 的资源地址，校验 DRV-2、通道布局和 RSC 3.2。
+- 在 TCS2 互斥内提交单地址 READ（MSGID 0x108），不写 CMD_DATA。核对新中断和命令完成后取 +0x44。连续两次 MM0 X/Y 一致才聚合，按 Linux tcs_cmd_gen 重建 VALID/COMMIT，不声称逐位还原原始命令。写后读回，退出前拒绝覆盖第三方投票，恢复后再核对 X/Y。外部固件不受本地锁约束，无法排除两次读取间的并发修改。未完成的读取保留租约，只有完全匹配的迟到完成才允许回收。
+- LDOI2 的 ENABLE（资源地址 +4）在申请采集电源、实际启用前都必须读到零，启停后核对 APSS 投票。仍需独立证明物理关闭与独占。探测不访问 LDOI2。PHY 状态转储仅见读取、写入和日志路径，未取得逐位定义。cam_hf_qtb 覆盖 0x800 起的 0x400 个 SID，36 位 IOVA。cam-secure 代理 ID 0 无法证明 IFE/SFE 的 APSS bank ACL。
+- 三路探测均使用平台静态策略和模拟总线。验证 MM0 零值、满量程、陈旧 IRQ、无应答、读回变化、恢复失败重试、迟到应答、LDOI2 拒绝及身份失败清零。模拟芯片 ID 依槽号为 0x13a0、0x13a2、0xeb52，前摄模块 ID 为 0x13ad。RAW10 仍依赖测试凭据。复现见上方主机验证，使用全新输出目录。

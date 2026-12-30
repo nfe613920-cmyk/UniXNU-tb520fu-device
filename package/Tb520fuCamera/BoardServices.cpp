@@ -109,7 +109,7 @@ bool BoardServices::acquire(unsigned index,Grant &g)
     constexpr unsigned own=rsc+0xd00+1344;
     bool available=m.get(rsc)==0x30200 && m.get(rsc+12)==0x800c8104 &&
         m.get(own+0x28)==1 && !m.get(own+0x24) && !m.get(own+0x2c) &&
-        !(m.get(rsc+0xd04)&4) && m.lookup("MM0",mm) && mm.address==policy.mm.address &&
+        !(m.get(rsc+0xd04)&4) && m.lookup("MM0",mm) && (mm.address>>16)==5 &&
         (probe || (m.lookup("ldoi2",ldo) && ldo.address==policy.ldo.address)) && usbReady();
     mx=lapis_gpu_mx_plus_one();
     arc=lapis_iris_arc_pair();
@@ -120,7 +120,7 @@ bool BoardServices::acquire(unsigned index,Grant &g)
     report={};
     report.slot=index;
     if (probe) {
-        g={{arc&255,(arc>>8)&255,mx-1,0x60000001,policy.mm.word},~0u,0,0,
+        g={{arc&255,(arc>>8)&255,mx-1,0x60000001},~0u,0,0,
            true,false,true,true,false,true,mm.address,0,0};
         return true;
     }
@@ -141,7 +141,7 @@ bool BoardServices::acquire(unsigned index,Grant &g)
     // candidate lists even after the context and all mapping slots are free.
     m.unlock(Shared::smmu);
     if (!ok) return false;
-    g={{arc&255,(arc>>8)&255,mx-1,0x60000001,policy.mm.word},d.bank,
+    g={{arc&255,(arc>>8)&255,mx-1,0x60000001},d.bank,
        policy.settle(index),policy.lanes(index),true,true,true,true,true,false,
        mm.address,ldo.address,policy.acl.id1};
     return true;
