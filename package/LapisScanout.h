@@ -5,15 +5,19 @@
 #include <stdint.h>
 namespace lapis_scan {
 constexpr uint32_t base = 0xd5100000, stride = 2944 * 4;
-inline bool ready(const volatile uint32_t *mdp)
+template<class Read> inline bool linear(Read read)
 {
-    if (!mdp || mdp[0] != 0xa0000000 || mdp[0x150f4/4] != 6) return false;
-    for (unsigned i = 0; i < 2; ++i) {
-        auto p = mdp + (0x4000 + i * 0x2000)/4;
-        if (p[0] != ((1840u << 16) | 1472u) || p[2] != i * 1472 ||
-            p[4] != i * 1472 || p[5] != base || p[9] != stride ||
-            p[0x30/4] != 0x237ff || p[0x170/4]) return false;
+    if (read(0)!=0xa0000000 || read(0x150f4)!=6) return false;
+    for (unsigned i=0;i<2;++i) {
+        unsigned p=0x4000+i*0x2000;
+        if (read(p)!=((1840u<<16)|1472u) || read(p+8)!=i*1472 ||
+            read(p+16)!=i*1472 || read(p+20)!=base || read(p+36)!=stride ||
+            read(p+0x30)!=0x237ff || read(p+0x170)) return false;
     }
     return true;
+}
+inline bool ready(const volatile uint32_t *mdp)
+{
+    return mdp && linear([mdp](unsigned offset) { return mdp[offset/4]; });
 }
 }

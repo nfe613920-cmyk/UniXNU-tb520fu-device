@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-#include "../package/Tb520fuCamera/ServiceOwner.h"
+#include "../package/Tb520fuCamera/BoardServices.h"
 #include "CameraCciModel.h"
 #include <map>
 #include <vector>
@@ -323,6 +323,123 @@ static void checkService()
     puts("Service owner: three captures, exclusive lease, privacy, ARC/BCM, IRQ and drain failures passed");
 }
 
+static unsigned usb;
+extern "C" unsigned lapis_usb_ldoi3_mv() { return usb; }
+static unsigned gpu=3, iris=0x10102, edge;
+static bool lit=true, advance=true;
+extern "C" unsigned lapis_gpu_mx_plus_one() { return gpu; }
+extern "C" unsigned lapis_iris_arc_pair() { return iris; }
+extern "C" bool lapis_panel_lit() { return lit; }
+extern "C" bool lapis_panel_edge(unsigned *v) {
+    *v=edge;
+    if (advance) ++edge;
+    return true;
+}
+extern "C" { volatile unsigned native_legacy_panel_off=0; }
+extern "C" unsigned lapis_camera_reserved_bank();
+
+static void boardChecks()
+{
+    constexpr unsigned mdp=0xae01000, first=0xd5100000+32*11776+2896*4;
+    ModelBus b(0,good);
+    b.held=true;
+    b.regs[mdp]=0xa0000000;
+    b.regs[mdp+0x150f4]=6;
+    for (unsigned i=0;i<2;++i) {
+        unsigned a=mdp+0x4000+8192*i;
+        b.regs[a]=0x073005c0;
+        b.regs[a+8]=b.regs[a+16]=i*1472;
+        b.regs[a+20]=0xd5100000;
+        b.regs[a+36]=11776;
+        b.regs[a+48]=0x237ff;
+    }
+    BoardPolicy cfg{0x40000000,{36,36,36},{0xd5,0xd5,0x81},true,true,true,true,{2}};
+    BoardServices board(b,cfg);
+    auto s=board.callbacks();
+    unsigned dot[256]={};
+    dot[0]=dot[1]=0xff30d158;
+    b.regs[first]=0xff010203;
+    Grant g{};
+    assert(!s.reserve(s.cookie,0,g));
+    usb=1200;
+    auto unknown=cfg;
+    unknown.phyError[0]=0;
+    BoardServices invalid(b,unknown);
+    assert(!invalid.callbacks().reserve(&invalid,0,g));
+    gpu=0;
+    assert(!s.reserve(s.cookie,0,g));
+    gpu=3;
+    iris=0;
+    assert(!s.reserve(s.cookie,0,g));
+    iris=0x10102;
+    b.regs[sm+0x800]=0x80200800;
+    assert(!s.reserve(s.cookie,0,g) && !b.opened);
+    b.regs[sm+0x800]=0;
+    assert(s.reserve(s.cookie,0,g) && g.bank==71 && lapis_camera_reserved_bank()==71);
+    assert(g.other[0]==2 && g.other[1]==1 && g.other[2]==2 && g.other[3]==0x60000001);
+    const sm8550_apps_smmu_io io{&b,[](void *p,unsigned o) { return static_cast<ModelBus *>(p)->get(sm+o); },
+        [](void *,unsigned,unsigned) { assert(false); }};
+    sm8550_apps_smmu_domain d{};
+    const uint16_t peer[]={0x1940,0x1947}, camera[]={0x800,0x820};
+    assert(!sm8550_apps_smmu_pick(&io,peer,2,&d) && d.bank==70);
+    assert(!sm8550_apps_smmu_pick(&io,camera,2,&d) && d.bank==71);
+    b.regs[cb]=1;
+    assert(sm8550_apps_smmu_pick(&io,camera,2,&d));
+    b.regs[cb]=0;
+    native_legacy_panel_off=1;
+    assert(!s.present(s.cookie,7,dot,16));
+    native_legacy_panel_off=0;
+    lit=false;
+    assert(!s.present(s.cookie,7,dot,16));
+    lit=true;
+    b.regs[mdp+0x4014]=0x90000000;
+    assert(!s.present(s.cookie,7,dot,16) && b.regs[first]==0xff010203);
+    b.regs[mdp+0x4014]=0xd5100000;
+    advance=false;
+    assert(!s.present(s.cookie,7,dot,16));
+    s.dismiss(s.cookie,7);
+    assert(b.regs[first]==0xff010203);
+    advance=true;
+    edge=~0u-1;
+    assert(s.present(s.cookie,8,dot,16) && s.visible(s.cookie,8) && !s.visible(s.cookie,9));
+    gpu=4;
+    assert(!s.visible(s.cookie,8));
+    gpu=3;
+    b.regs[first+4]=0x12345678;
+    assert(!s.visible(s.cookie,8));
+    s.dismiss(s.cookie,8);
+    assert(b.regs[first]==0xff010203 && b.regs[first+4]==0x12345678);
+    s.release(s.cookie);
+    for (unsigned i=0;i<3;++i) for (unsigned j=0;j<5;++j) {
+        unsigned phy=(i==0 ? 0xacec000 : i==1 ? 0xace4000 : 0xace6000);
+        const unsigned a[]={ife+0x9c,ife+0xec,ife+0x1264,ife+0x1268,phy+0x10b0};
+        const unsigned v[]={1<<19,1<<14,1,1,2};
+        assert(s.reserve(s.cookie,i,g) && s.present(s.cookie,10,dot,16));
+        b.regs[ife+0xec]=24;
+        b.regs[ife+0x9c]=0x3ff;
+        assert(!s.receiverFault(s.cookie,i));
+        b.regs[a[j]]=v[j];
+        assert(s.receiverFault(s.cookie,i) && board.errors().slot==i);
+        b.regs[a[j]]=0;
+        assert(s.receiverFault(s.cookie,i));
+        s.dismiss(s.cookie,10);
+        s.release(s.cookie);
+    }
+    ServiceOwner owner(b,s);
+    Profile profile{};
+    uint8_t settle=0, lanes=0;
+    b.regs[ife+0x9c]=1<<19; // stale status from before receiver reset
+    assert(owner.enter(profile,settle,lanes));
+    assert(!owner.receiverError() && !board.errors().rx);
+    b.regs[ife+0x9c]=0;
+    owner.receiverArmed();
+    assert(!owner.receiverError());
+    b.regs[ife+0x9c]=1<<19;
+    assert(owner.receiverError() && board.errors().fault);
+    owner.leave();
+    assert(!b.opened && b.regs[first]==0xff010203);
+    printf("Board services: GOP readback, edge timeout/wrap, votes, bank exclusion and 15 receiver faults passed\n");
+}
 int main()
 {
     for (unsigned slot=0;slot<3;++slot) for (unsigned i=0;i<=fault;++i) {
@@ -359,5 +476,6 @@ int main()
         assert(!bus.held && !bus.allocations && !bus.locked);
     }
     checkService();
+    boardChecks();
     printf("6 captures across 3 hardware models and %u injected resource/DMA failures passed\n",3*fault);
 }

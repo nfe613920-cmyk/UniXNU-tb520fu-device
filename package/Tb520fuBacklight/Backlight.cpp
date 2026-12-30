@@ -154,3 +154,12 @@ extern "C" void lapis_backlight_standby(bool sleep)
     }
     IOLockUnlock(pairLock);
 }
+
+// Consult the verified DAC cache, without initiating a transaction.
+extern "C" bool lapis_panel_lit()
+{
+    if (!__atomic_load_n(&worker,__ATOMIC_ACQUIRE) || !IOLockTryLock(pairLock)) return false;
+    bool lit=!suspended && !fault && current>=minimum;
+    IOLockUnlock(pairLock);
+    return lit;
+}

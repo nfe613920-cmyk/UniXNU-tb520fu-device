@@ -6,6 +6,7 @@
 // Runtime AppleUSBXHCI subclassing uses PAC-verified 427-slot vtable cloning against macOS 27.3
 // 26C5035r (verified delta -0x426e788 in local kernelcache.decompressed) overriding slots 7, 292,
 // 419, 420, and 421.
+#include "../LapisCameraLease.h"
 #include "Tb520fuOtgAbi.h"
 #include "Tb520fuOtgRole.h"
 #include "Tb520fuPs5169.h"
@@ -229,6 +230,7 @@ bool ensureSmmuCoherent(bool enable)
             // Non-CDC fallback: allocate a free SMR + context bank for SID 0x40.
             if (gSmmuBank == 0xffffffffu && freeSlot != 0xffffffffu) {
                 for (unsigned b = banks - 1u; b-- > 0u;) {
+                    if (lapis_camera_owns(b)) continue;
                     if ((usedBanks[b / 64u] >> (b % 64u)) & 1u) continue;
                     if (smmu.va[(pages + b) * 1024u + kCbSctlr / 4] & 1u) continue;
                     gSmmuSlot = freeSlot;

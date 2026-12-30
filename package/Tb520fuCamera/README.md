@@ -1,4 +1,4 @@
-# TB520FU 三摄控制（dev，B-168）
+# TB520FU 三摄控制（dev，B-169）
 
 当前是独立编译的控制代码。尚未链接进 XNU，没有开机探测、设备注册或应用预览。只支持 HA2437CC 上 Android 相机服务加载的这组三个模组。其他批次不要直接使用。
 
@@ -21,7 +21,7 @@
 从工作区根运行，选择新的输出目录。第二步需要已经准备好的 dev XNU 编译记录。
 
 ```bash
-out=build/tb520fu-dev/B168-check
+out=build/tb520fu-dev/B169-check
 bash work/tb520fu/tests/check_camera.sh "$out"
 python3 -B work/tb520fu/tests/build_camera_objects.py "$out"
 ```
@@ -39,7 +39,7 @@ python3 -B work/tb520fu/tests/build_camera_objects.py "$out"
 - Hardware.cpp 复用设备仓 QcomRpmh、Iris 的 TCS2 互斥和 IRQ 更新机制，从 CMD DB 解析 mxc、mmcx、mx、MM1、MM0 及 ldoi2。共享投票由 Owner 提供聚合值和退出值。要求 ldoi2 初始空闲，CSI 使用 880 mV，1.2 V 的 ldoi3 由共享使用者维持，本驱动不关闭它。记录并逆序恢复 GCC、CAM_CC、PLL、引脚和路由改动。
 - FrameDomain.cpp 使用设备仓 Sm8550AppsSmmu 与框架 dev 的 ArmSmmu4K。独占 IFE 和 SFE 后才可使用 DT 匹配的两条流 0x800、0x820，任一冲突均拒绝。仅将单帧按 4 KiB 取整后以读写、不可执行方式映射到 IOVA 0x200000。页表另行分配。禁止直通和物理地址回退。撤销路由后等待上下文禁用及 TLB 同步成功，再回收页表和同步帧缓存。重试时不再次修改已归还的流槽。
 - XnuMachine.cpp 使用 IOKit 映射、物理连续的 IOBufferMemoryDescriptor 和 ARM64 缓存维护。要求完整 16 KiB 对齐分配，大块内存分配失败则退出。同步前后使用 DSB，交给设备前 CIVAC，排空写入后 IVAC。ArmSmmu4K 接口要求对齐的 64 位 TTBR 访问，与现有 Iris 拆分访问不同，必须先核实此机型的访问限制。
-- 主机测试使用模拟寄存器、内存、CCI 和 Owner，运行真实控制、投票、页表及路由代码。三路分别连续模拟两次单帧，包含 TLB 超时后槽位被其他使用者占用、清理重试与错误帧丢弃。编译脚本检查 13 个 arm64e 对象、内部符号和缓存指令，不链接内核。
+- 主机测试使用模拟寄存器、内存、CCI 和 Owner，运行真实控制、投票、页表及路由代码。三路分别连续模拟两次单帧，包含 TLB 超时后槽位被其他使用者占用、清理重试与错误帧丢弃。编译脚本检查 24 个 arm64e 对象、内部符号和缓存指令，不链接内核。
 
 ## B-168 会话所有权、隐私与停机
 
@@ -49,4 +49,12 @@ Session 内置 ServiceOwner。Services 只能由受信任的板级服务提供�
 - present 接收带黑色边框的 16×16 ARGB 绿点和会话编号。visible 必须确认在当前显示器上可见，直到 dismiss。可见性与错误查询需为快速、非阻塞操作。拒绝或丢失指示时不交付帧，仍允许停流和清理。不能把日志、寄存器状态、闪光灯或未经确认的 GPIO 当作隐私指示。
 - 使用 ArmCpu@13a27d4 的 armcpu_spi_attach 和 armcpu_spi_mask。96 个 bank 的 INTID 逐项核对 live.dtb。常驻故障处理程序只记录事件并屏蔽中断，不引用临时映射或对象。receiverFault 负责报告 PHY、CSID、VFE 侧错误。中断、超时和撤销均丢弃当前帧。
 - 参考 PixelOS camera.ko 的 cam880_cpas100_qchannel_info、cam_cpastop_qchannel_handshake 和 TB710FU 同芯片时钟顺序，启用 400 MHz ICP 时钟。单帧 WM 在提交后必须观察到总线完成位。停写后检查 CPAS 0x5c/0x60，两位状态为零才能继续撤销映射，拒绝或超时保持租约，等待 close() 重试。无完成事件时不强制回收。硬件上的排空语义仍需独立验证。
-- 仅主机模型提供了 Services。当前工程未找到受保护的显示指示服务、完整的跨驱动投票快照与独占 bank 分配服务。需要补齐系统侧提供者、实际接收端错误源，并核实 TTBR、settle、单通道掩码和 WM 完成位。禁止把测试回调接入启动流程。
+
+## B-169 板级服务
+
+BoardCamera 用独立 XnuMachine 保持指示与诊断窗口，直至 Session 完成清理。close() 失败时须保留对象并重试。errors() 在停机后保留本次接收状态，下一次成功预留时重置。
+
+- 仅支持平台独占的线性 GOP。检查背光 DAC 缓存、面板状态、双 VIG、CTL 和绿点像素，等待 INTF1 至少两次物理垂直同步。覆盖、超时或切换扫描面时拒绝交帧，退出只恢复仍匹配的像素。没有多层合成或 UBWC 支持，回读不能证明人眼可见。
+- GPU 和 Iris 发布启动期确认的 MX、MXC、MMCX 与 MM1 投票。链接 CDC 时还要确认 USB 电源及 SMMU 初始化已结束。仅支持这些投票保持不变的配置。板级所有者需独占相机子系统，提供有效的 BoardPolicy，保证 MM0、LDOI2、LDOI3、中断屏蔽和显示独占在会话内成立。
+- 在 Apps SMMU 锁内为 0x800 和 0x820 选定 bank，保留至关机。Iris、音频、传感器、Wi-Fi、OTG 和 CDC 分配器跳过它。实际映射时仍检查占用。遇冲突拒绝，不能改挂其他中断。
+- 依据 PixelOS camera.ko 的 cam_ife_csid_lite_880 和 csiphy_v2_2_0，复位清状态后开始记录 RX、RDI、VFE 及 PHY 11 个状态字。PHY 错误位、settle、单通道掩码和 TTBR 仍需核实。没有可直接启用的板级策略，禁止把模型参数用于真机。

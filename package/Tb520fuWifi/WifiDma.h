@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Lapis cnss_pci_iommu_group0, adapted from UniXNU-tb710fu@4c507c1 setupSmmuArena32.
 #pragma once
+#include "../LapisCameraLease.h"
 #include "../Tb520fuUsbCdc/AppsSmmu.h"
 
 namespace LapisWifi {
@@ -83,6 +84,7 @@ bool selectRoute(const tb710fu_apps_smmu_geometry &g, Read read, Route &out, Rou
     trace.reason = 6;
     // Leave the low banks, stage-2-only banks and top eight UFS banks alone.
     for (unsigned b = g.banks - 8; b-- > 5 && b >= ((g.id1 >> 16) & 255);) {
+        if (lapis_camera_owns(b)) continue;
         const unsigned cb = (g.pages + b) * 4096;
         // SM8650 XPU: inspect GR1 before touching a candidate CB page.
         // See Tb710fuIris/Sm8550AppsSmmu.c at the same revision.

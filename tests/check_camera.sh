@@ -10,8 +10,8 @@ src=$dev/package/Tb520fuCamera
 vendor=repos/proprietary_vendor_lenovo_TB520FU/proprietary/vendor/lib64/camera
 dtb=inputs/tb520fu/device-dump/live.dtb
 python3 -B "$dev/scripts/lapis-camera.py" "$vendor" "$dtb" "$out/LapisTables.inc"
-flags=(-std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -no-pie -fno-sanitize-recover=all -I"$out")
-for name in camera camera_cci camera_rails camera_controller; do
+flags=(-std=c++17 -DLAPIS_CAMERA_TEST -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -no-pie -fno-sanitize-recover=all -I"$out")
+for name in scanout camera camera_cci camera_rails camera_controller; do
     inputs=("$dev/tests/test_$name.cpp")
     if [[ $name == camera ]]; then inputs+=("$src/Sensor.cpp"); fi
     if [[ $name == camera_controller ]]; then inputs+=("$src/Sensor.cpp" "$src/Controller.cpp"); fi
@@ -26,7 +26,7 @@ for unit in "$kit"/ArmSmmu4K{,Context,Program}.c "$src"/../{Tb520fuIris/Sm8550Ap
     objects+=("$obj")
 done
 g++ "${flags[@]}" -I"$kit" "$dev/tests/test_camera_hardware.cpp" \
-    "$src"/{Hardware,FrameDomain,Sensor,Controller,ServiceOwner}.cpp "${objects[@]}" -o "$out/camera_hardware"
+    "$src"/{Hardware,FrameDomain,Sensor,Controller,ServiceOwner,BoardServices}.cpp "${objects[@]}" -o "$out/camera_hardware"
 "$out/camera_hardware"
 # Negative controls use only the local copies in this run's output directory.
 cp "$dtb" "$out/bad.dtb"

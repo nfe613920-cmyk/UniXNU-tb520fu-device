@@ -31,7 +31,11 @@ unsigned Hardware::read32(unsigned a)
 void Hardware::write32(unsigned a, unsigned v)
 {
     if (!allowed(a)) { poisoned=true; return; }
-    if (a==0xaccb000+0x1400 && (v&1)) outstanding=true;
+    if (a==0xaccb000+0x1400 && (v&1)) {
+        outstanding=true;
+        // Only sample receiver latches after the reset and W1C sequence.
+        owner.receiverArmed();
+    }
     m.put(a,v);
 }
 

@@ -45,7 +45,7 @@ bool ServiceOwner::enter(const Profile &p, uint8_t &settle, uint8_t &lanes)
     }
     baseline=events();
     slot=p.slot;
-    failed=stopping=drained=false;
+    armed=failed=stopping=drained=false;
     token=++sequence;
     if (!token) token=++sequence;
     // Opaque green centre, contrasting black rim, transparent corners.
@@ -122,7 +122,7 @@ bool ServiceOwner::receiverError()
 {
     if (!token) return true;
     if (events()!=baseline || !services.visible(services.cookie,token) ||
-        (!stopping && services.receiverFault(services.cookie,slot))) failed=true;
+        (armed && !stopping && services.receiverFault(services.cookie,slot))) failed=true;
     return failed;
 }
 

@@ -17,6 +17,7 @@ struct Owner {
     virtual bool bankIrq(unsigned bank, bool install) = 0;
     virtual bool fenceWriters() = 0;
     virtual bool indicated() = 0;
+    virtual void receiverArmed() {}
     virtual bool receiverError() = 0;
     virtual void leave() = 0;
 protected:

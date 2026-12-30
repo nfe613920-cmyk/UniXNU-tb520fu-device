@@ -241,6 +241,7 @@ bool scmCall(uint32_t svc, uint32_t cmd, uint32_t args, uint64_t a0, uint64_t a1
 }
 
 // RPMh vote: MXC and MMCX at nominal (256), MM1 enabled, on TCS slot 2 under lapis_rpmh_tcs2_lock().
+unsigned cameraArcPair;
 bool vote()
 {
     if (v.voted) return true;
@@ -310,6 +311,7 @@ bool vote()
         }
     }
     IOLockUnlock(rpmhLock);
+    if (complete) __atomic_store_n(&cameraArcPair,0x10000u | values[0] | (values[1]<<8),__ATOMIC_RELEASE);
     v.voted = complete;
     return complete;
 }
@@ -919,4 +921,10 @@ extern "C" void tb520fu_iris33_start(void)
     if (enable) {
         (void)tb520fu_iris33_trigger(1);
     }
+}
+
+// Iris holds the two ARC requests and MM1=0x60000001 for its lifetime.
+extern "C" unsigned lapis_iris_arc_pair()
+{
+    return __atomic_load_n(&cameraArcPair,__ATOMIC_ACQUIRE);
 }

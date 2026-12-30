@@ -104,3 +104,15 @@ extern "C" void lapis_dpu_report()
            __atomic_load_n(&edges, __ATOMIC_RELAXED), __atomic_load_n(&sent, __ATOMIC_RELAXED),
            unsigned(ns/1000), __atomic_load_n(&failed, __ATOMIC_ACQUIRE) ? 1u : 0u);
 }
+
+// Unlike the compositor timer, only INTF1 physical interrupts advance this.
+extern "C" bool lapis_panel_edge(unsigned *out)
+{
+    uint64_t now=mach_absolute_time(), last=sheng_dpu_vblank_last_abs(), ns=0;
+    if (!last || last>now || !__atomic_load_n(&armed,__ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&failed,__ATOMIC_ACQUIRE) || native_ufs_dpu_state!=0x80000003u)
+        return false;
+    absolutetime_to_nanoseconds(now-last,&ns);
+    *out=__atomic_load_n(&edges,__ATOMIC_ACQUIRE);
+    return ns<50000000;
+}

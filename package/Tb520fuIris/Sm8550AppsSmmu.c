@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 #include "Sm8550AppsSmmu.h"
+#include "../LapisCameraLease.h"
 #ifdef KERNEL
 #include <sys/errno.h>
 #else
@@ -70,9 +71,16 @@ int sm8550_apps_smmu_pick(const struct sm8550_apps_smmu_io *io, const uint16_t *
      * and the top 8 banks are reserved for UFS. Scan top-down from banks - 9
      * (matching CdcHardware.h) so we pick a proven APSS-accessible bank first. */
     const unsigned start_bank = banks > 9u ? banks - 9u : banks - 2u;
+    const int camera = count == 2 && sids[0] == 0x800 && sids[1] == 0x820;
     unsigned bank = banks;
     for (unsigned step = 0; step < start_bank; ++step) {
         const unsigned i = start_bank - step;
+        if (camera) {
+            if (i < 5 || i < ((id1 >> 16) & 255)) continue;
+#if defined(__APPLE__) || defined(LAPIS_CAMERA_TEST)
+            if (lapis_camera_reserved_bank && lapis_camera_reserved_bank() != ~0u && !lapis_camera_owns(i)) continue;
+#endif
+        } else if (lapis_camera_owns(i)) continue;
         if (used[i]) continue;
         d->unused_banks++;
         if (rd(io, 0x1000 + i * 4) || rd(io, 0x1800 + i * 4)) continue;

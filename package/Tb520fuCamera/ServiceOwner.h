@@ -30,7 +30,7 @@ class ServiceOwner final : public Owner {
     const Services services;
     Grant grant{};
     unsigned token=0, slot=0, baseline=0;
-    bool installed=false, failed=false, stopping=false, drained=false;
+    bool armed=false, installed=false, failed=false, stopping=false, drained=false;
     uint32_t dot[16*16]{};
 public:
     ServiceOwner(Machine &m, const Services &s) : bus(m), services(s) {}
@@ -41,6 +41,7 @@ public:
     bool bankIrq(unsigned bank, bool install) final;
     bool fenceWriters() final;
     bool indicated() final;
+    void receiverArmed() final { armed=true; }
     bool receiverError() final;
     void leave() final;
 };

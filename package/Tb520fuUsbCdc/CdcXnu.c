@@ -271,6 +271,13 @@ static int cdc_bcm_vote(struct tb710fu_cdc_xnu *x,
     return 1;
 }
 
+static unsigned ldoi3_mv;
+unsigned lapis_usb_ldoi3_mv(void)
+{
+    if (!__atomic_load_n(&gSmmuSettled, __ATOMIC_ACQUIRE)) return 0;
+    return __atomic_load_n(&ldoi3_mv, __ATOMIC_ACQUIRE);
+}
+
 static int cdc_power_rails(struct tb710fu_cdc_xnu *x)
 {
     cdc_step("rpmh-map", "rpmh-map");
@@ -368,6 +375,8 @@ static int cdc_power_rails(struct tb710fu_cdc_xnu *x)
         cdc_refuse("rpmh-vote");
         return 0;
     }
+    if ((gReport.power_flags & 2u) && !__builtin_strcmp(tb710fu_cdc_phy_rails[1].resource, "ldoi3"))
+        __atomic_store_n(&ldoi3_mv, tb710fu_cdc_phy_rails[1].millivolts, __ATOMIC_RELEASE);
     return 1;
 }
 

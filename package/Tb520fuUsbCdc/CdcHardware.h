@@ -7,6 +7,7 @@
 #ifndef TB710FU_CDC_HARDWARE_H
 #define TB710FU_CDC_HARDWARE_H
 
+#include "../LapisCameraLease.h"
 #include "AppsSmmu.h"
 
 #define TB710FU_USB_GCC_BASE UINT64_C(0x00100000)
@@ -368,6 +369,7 @@ static inline int tb710fu_cdc_stream_cb_bypass_attach(
     *saved = (struct tb710fu_cdc_smmu_saved){0};
     for (unsigned step = 0; step <= start_bank; ++step) {
         const unsigned bank = start_bank - step;
+        if (lapis_camera_owns(bank)) continue;
         if (bank_used[bank]) continue;
         const unsigned cb_off = (g.pages + bank) * 4096u;
         const unsigned cbar_off = 0x1000u + 4u * bank;

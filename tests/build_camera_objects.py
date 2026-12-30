@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Compile just the camera objects using the dev XNU build record. No relink."""
+"""Compile the camera and peer objects using the dev XNU build record. No relink."""
 import json
 from pathlib import Path
 import re
@@ -19,7 +19,7 @@ cpp = json.loads(record.read_text().strip().rstrip(","))
 includes = [out, dev.parent / "dev/kits/ArmSmmu4K", dev / "package", tree / "build/storage-abi/include",
             tree / ".cache/xnu-work/osfmk", tree / ".cache/xnu-work/libkern"]
 objects = []
-for name in ("Sensor", "Controller", "BoardIo", "Hardware", "FrameDomain", "XnuMachine", "ServiceOwner", "Session"):
+for name in ("Sensor", "Controller", "BoardIo", "Hardware", "FrameDomain", "XnuMachine", "ServiceOwner", "BoardServices", "Session"):
     source = dev / "package/Tb520fuCamera" / (name + ".cpp")
     obj = out / (name + ".o")
     cmd = helper["compile_command"](cpp, source, obj, includes,
@@ -38,6 +38,34 @@ for source in [kit / (name + ".c") for name in ("ArmSmmu4K", "ArmSmmu4KContext",
     subprocess.run(cmd, cwd=c["directory"], check=True)
     objects.append(obj)
 
+camera = objects.copy()
+# Recompile every consumer touched by the boot-lifetime reservation and
+# display/vote observations. Never reuse those archives as a link test.
+pkg = dev / "package"
+build = tree / "build"
+framework = dev.parent / "dev"
+stage = build / "tb520fu-iris/qcom-iris-src"
+extra_includes = [
+    pkg / "Tb520fuAudio", pkg / "Tb520fuA750", build / "tb520fu-macos27-services",
+    tree / ".cache/xnu-work/bsd", stage / "include", stage / "kernel", stage / "shim",
+    pkg / "Tb520fuIris/linux-iris", framework / "kits/AdrenoFirmware",
+    framework / "kits/AdrenoPM4", framework / "drivers/Adreno740", build / "tb520fu-a750",
+    framework / "drivers/ArmCpu",
+]
+for name in ("LapisVblank.cpp", "LapisRefresh.cpp", "Tb520fuBacklight/Backlight.cpp",
+             "Tb520fuAudio/Tb520fuAudio.cpp", "Tb520fuSensors/Tb520fuSensors.cpp",
+             "Tb520fuOtg/Tb520fuOtg.cpp", "Tb520fuUsbCdc/CdcXnu.c", "Tb520fuWifi/Wifi.cpp",
+             "Tb520fuIris/Tb520fuIrisVideo.cpp", "Tb520fuA750/Tb710fuA750Driver.cpp"):
+    source = pkg / name
+    obj = out / (source.stem + ".o")
+    rec = c if source.suffix == ".c" else cpp
+    extra = []
+    if name.startswith(("Lapis", "Tb520fuBacklight", "Tb520fuAudio", "Tb520fuWifi")):
+        extra = ["-include", str(build / "tb520fu-gop-display/macos-target.h")]
+    cmd = helper["compile_command"](rec, source, obj, [source.parent, *includes, *extra_includes], extra)
+    subprocess.run(cmd, cwd=rec["directory"], check=True)
+    objects.append(obj)
+
 for obj in objects:
     info = subprocess.check_output(["file", str(obj)], text=True).strip()
     if "Mach-O 64-bit arm64e" not in info:
@@ -48,7 +76,8 @@ for obj in objects:
 def symbols(options):
     return set(subprocess.check_output(["llvm-nm", options, *objects], text=True).splitlines())
 
-refs = {name for name in symbols("-ju") if "lapis_camera" in name or
+refs = {name for name in subprocess.check_output(["llvm-nm", "-ju", *camera], text=True).splitlines()
+        if "lapis_camera" in name or name.startswith(("_lapis_panel_", "_lapis_gpu_", "_lapis_iris_", "_lapis_usb_ldoi3_")) or
         name.startswith(("_ArmSmmu4K", "_sm8550_apps_smmu_", "_qcom_"))}
 missing = refs - symbols("-jgU")
 if not refs or missing:

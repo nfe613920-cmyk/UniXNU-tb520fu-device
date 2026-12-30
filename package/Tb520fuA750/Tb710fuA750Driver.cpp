@@ -367,6 +367,7 @@ volatile uint32_t gGpuIdleWakeGen = 0;
 
 // Diagnostic report strings (printed live and dumped on COM5 "gpu")
 char gRepFw[192] = "not-prepared";
+unsigned cameraMxPlusOne;
 char gRepCx[220] = "not-run";
 char gRepSmmu[220] = "not-run";
 char gRepGmuClk[220] = "not-run";
@@ -601,6 +602,7 @@ int stageCxActivate(uint32_t &outMemnoc, uint32_t &outDvm)
         return -6;
     }
 
+    __atomic_store_n(&cameraMxPlusOne,mxIdx+1,__ATOMIC_RELEASE);
     uint32_t cxVal = mmioRead32(ccBase, kCxGdscr);
     mmioWrite32(ccBase, kCxGdscr, cxVal & ~1u);
     uint32_t cxHw = 0;
@@ -2211,4 +2213,10 @@ extern "C" void tb710fu_a750_report(void)
            native_gpu_dcvs[1] < (sizeof(kTbGpuMHz) / sizeof(kTbGpuMHz[0])) ? kTbGpuMHz[native_gpu_dcvs[1]] : 0u,
            gDcvsPeakMHz, gDcvsBusy, gDcvsTempDeciC / 10,
            gDcvsTempDeciC >= 0 ? (gDcvsTempDeciC % 10) : ((-gDcvsTempDeciC) % 10), gDcvsBcl);
+}
+
+// Published only after the boot-lifetime MX request was acknowledged.
+extern "C" unsigned lapis_gpu_mx_plus_one()
+{
+    return __atomic_load_n(&cameraMxPlusOne,__ATOMIC_ACQUIRE);
 }
