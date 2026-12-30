@@ -39,7 +39,7 @@ struct Machine {
     virtual bool allocate(Memory &, unsigned bytes, unsigned bits) = 0;
     virtual void freeMemory(Memory &) = 0;
     virtual void sync(Memory &, bool forCpu) = 0;
-    virtual ArmSmmu4KIo registers() = 0;
+    virtual ArmSmmu4KIo registers(unsigned contextOffset) = 0;
 protected:
     ~Machine() = default;
 };

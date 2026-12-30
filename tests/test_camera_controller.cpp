@@ -7,7 +7,7 @@
 using namespace lapis_camera;
 
 enum Failure { none, busy, powered, gdsc, fabricOff, qch, cciReset, noPmic, rootStuck,
-               gateOff, noRoute, noMap, shortMap, unaligned, wrap, noTiming, lanes,
+               gateOff, noRoute, noMap, shortMap, unaligned, wrap, noTiming, wrongTiming, lanes,
                csidReset, stale, noSof, noEof, noDone, overflow, iommu, lateError, drainFail, releaseFail };
 
 struct Sim final : Platform {
@@ -72,10 +72,11 @@ struct Sim final : Platform {
         if (fail==noMap) return false;
         mapped = true;
         raw.assign(bytes+1, 0xaa);
-        b = {0x1234567800ull, bytes, uint8_t(slot==2 ? 0x81 : 0xd5), 36};
+        b = {0x1234567800ull, bytes, uint8_t(slot==2 ? 0x81 : 0xd5), uint8_t(slot==2 ? 20 : 26)};
         if (fail==shortMap) --b.capacity;
         if (fail==unaligned) ++b.iova;
         if (fail==wrap) b.iova = ~255ull;
+        if (fail==wrongTiming) b.settle=36;
         if (fail==noTiming) b.settle = 0;
         if (fail==lanes) b.laneMask = 0;
         return true;
@@ -126,8 +127,11 @@ struct Sim final : Platform {
             if (dma) {
                 assert(mapped && regs[f+0x1404]==0x12345678 && regs[f+0x500]==0x802bf240);
                 assert(regs[f+0x1408]*256+1==raw.size() && regs[phy+0x1000]==2);
-                assert(regs[phy+0xe08]==36 && regs[phy+8]==36);
-                assert(regs[phy+0xc08]==(slot==2 ? 0 : 36));
+                unsigned expected=slot==2 ? 20 : 26;
+                assert(regs[phy+0xe08]==expected && regs[phy+8]==expected);
+                assert(regs[phy+0x1014]==(slot==2 ? 0x81 : 0xd5));
+                if (slot==2) assert(!regs.count(phy+0x408) && !regs.count(phy+0x808));
+                assert(regs[phy+0xc08]==(slot==2 ? 0 : 26));
             }
         }
     }

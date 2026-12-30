@@ -11,7 +11,7 @@ namespace {
 constexpr unsigned sm=0x15000000, cc=0xade0000, rsc=0x17a20000, tcs=rsc+0xd00;
 constexpr unsigned own=tcs+1344, cb=sm+(128+71)*4096, ife=0xaccb000;
 enum Failure { good, privacy, window, db, missingLock, busyTcs, pllTimeout, sourceTimeout,
-               noSupply, noTiming, conflict, noFrame, noIrq, failedRoute, fence, timeout, stolen, releaseBusy, fault };
+               noSupply, noTiming, conflict, noFrame, noIrq, failedRoute, fence, timeout, stolen, releaseBusy, badRoot, badAsid, fault };
 
 enum Mode { attachFail, pass, shared, reject, hidden, badVote, irqFault, rxFault, deny, wedged, maskFail, lateIrq, missingDone, lost };
 Mode mode=pass;
@@ -40,7 +40,7 @@ struct ModelBus final : Machine, Owner {
     }
     bool enter(const Profile &,uint8_t &s,uint8_t &l) override {
         assert(!held);
-        s=fail==noTiming ? 0 : 36;
+        s=fail==noTiming ? 0 : BoardPolicy::settle(slot);
         l=slot==2 ? 0x81 : 0xd5;
         return held=fail!=privacy;
     }
@@ -208,13 +208,21 @@ struct ModelBus final : Machine, Owner {
         if (fail==fault) regs[cb+0x58]=2;
         if (fail==stolen) regs[sm+0xc40]=69;
     }
-    ArmSmmu4KIo registers() override {
+    ArmSmmu4KIo registers(unsigned offset) override {
+        assert(offset==cb-sm);
         return {this,0x100000,
             [](void *c,size_t o,uint32_t *v){ *v=static_cast<ModelBus *>(c)->get(sm+o); return 0; },
             [](void *c,size_t o,uint64_t *v){ auto &r=static_cast<ModelBus *>(c)->regs;
-                *v=r[sm+o]|(uint64_t(r[sm+o+4])<<32); return 0; },
+                assert(sm+o==cb+0x20 || sm+o==cb+0x28);
+                *v=r[sm+o]|(uint64_t(r[sm+o+4])<<32);
+                auto f=static_cast<ModelBus *>(c)->fail;
+                if (f==badRoot && sm+o==cb+0x20 && !(r[cb]&1)) *v^=4096;
+                if (f==badAsid && sm+o==cb+0x28 && (r[cb]&1)) *v^=1ull<<48;
+                return 0; },
             [](void *c,size_t o,uint32_t v){ static_cast<ModelBus *>(c)->put(sm+o,v); return 0; },
             [](void *c,size_t o,uint64_t v){ auto &r=static_cast<ModelBus *>(c)->regs;
+                assert(!(r[cb]&1) && (sm+o==cb+0x20 || sm+o==cb+0x28));
+                assert(v==((199ull<<48)|(sm+o==cb+0x20 ? 0x90000000ull : 0)));
                 r[sm+o]=v; r[sm+o+4]=v>>32; return 0; },[](void *){return 0;}};
     }
 };
@@ -258,7 +266,7 @@ static void checkService()
             &bus,
             [](void *,unsigned s,Grant &g) {
                 assert(!current->held && current->slot==s);
-                g={{2,0,1,0x60100001,0x60004040},71,36,uint8_t(s==2 ? 0x81 : 0xd5),
+                g={{2,0,1,0x60100001,0x60004040},71,BoardPolicy::settle(s),BoardPolicy::lanes(s),
                    true,true,true,true,true};
                 if (mode==shared) g.ldoi2Idle=false;
                 if (mode==badVote) g.other[4]=0xffffffff;
@@ -353,7 +361,16 @@ static void boardChecks()
         b.regs[a+36]=11776;
         b.regs[a+48]=0x237ff;
     }
-    BoardPolicy cfg{0x40000000,{36,36,36},{0xd5,0xd5,0x81},true,true,true,true,{2}};
+    unsigned bank=cb-sm;
+    assert(cameraTtbr(bank,bank+32) && cameraTtbr(bank,bank+40));
+    assert(!cameraTtbr(0,32) && !cameraTtbr(bank,bank+36) &&
+           !cameraTtbr(bank,bank+4096+32) && !cameraTtbr(0x100000,0x100020));
+    auto cfg=BoardPolicy::model();
+    assert(cfg.ready() && !BoardPolicy::platform().ready());
+    for (unsigned bit=1;bit<=BoardPolicy::bankAccess;bit<<=1)
+        assert(!BoardPolicy::model(bit).ready());
+    assert(!BoardPolicy::model(0,2,0xffffffff).ready());
+    assert(!BoardPolicy::model(0,2,0x40000001).ready());
     BoardServices board(b,cfg);
     auto s=board.callbacks();
     unsigned dot[256]={};
@@ -362,8 +379,9 @@ static void boardChecks()
     Grant g{};
     assert(!s.reserve(s.cookie,0,g));
     usb=1200;
-    auto unknown=cfg;
-    unknown.phyError[0]=0;
+    BoardServices production(b,BoardPolicy::platform());
+    assert(!production.callbacks().reserve(&production,0,g) && !b.opened && !b.locked);
+    auto unknown=BoardPolicy::model(0,0);
     BoardServices invalid(b,unknown);
     assert(!invalid.callbacks().reserve(&invalid,0,g));
     gpu=0;
@@ -415,6 +433,7 @@ static void boardChecks()
         const unsigned a[]={ife+0x9c,ife+0xec,ife+0x1264,ife+0x1268,phy+0x10b0};
         const unsigned v[]={1<<19,1<<14,1,1,2};
         assert(s.reserve(s.cookie,i,g) && s.present(s.cookie,10,dot,16));
+        assert(g.settle==(i==2 ? 20 : 26) && g.lanes==(i==2 ? 0x81 : 0xd5));
         b.regs[ife+0xec]=24;
         b.regs[ife+0x9c]=0x3ff;
         assert(!s.receiverFault(s.cookie,i));
@@ -460,6 +479,7 @@ int main()
             assert(bus.releases==2 && bus.enables==2 && hw.data());
         } else {
             assert(result!=Result::ok && !hw.data());
+            if (i==badRoot || i==badAsid) assert(!bus.polls && !bus.cpu && !bus.regs[sm+0x840]);
             if (i==stolen || i==timeout || i==fence)
                 assert(bus.allocations==2 && bus.held && !bus.cpu);
             if (i==stolen) bus.regs[sm+0xc40]=71;

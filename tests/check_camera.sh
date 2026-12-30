@@ -9,6 +9,7 @@ dev=$(cd "$(dirname "$0")"/.. && pwd)
 src=$dev/package/Tb520fuCamera
 vendor=repos/proprietary_vendor_lenovo_TB520FU/proprietary/vendor/lib64/camera
 dtb=inputs/tb520fu/device-dump/live.dtb
+python3 -B "$dev/tests/check_camera_phy.py"
 python3 -B "$dev/scripts/lapis-camera.py" "$vendor" "$dtb" "$out/LapisTables.inc"
 flags=(-std=c++17 -DLAPIS_CAMERA_TEST -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -no-pie -fno-sanitize-recover=all -I"$out")
 for name in scanout camera camera_cci camera_rails camera_controller; do
@@ -19,6 +20,13 @@ for name in scanout camera camera_cci camera_rails camera_controller; do
     "$out/$name"
 done
 kit=$dev/../dev/kits/ArmSmmu4K
+# Empty headers are isolated to this host executable. The real arm64e
+# compilation never searches the stand-in include directory.
+mkdir -p "$out/mock/IOKit"
+touch "$out/mock/IOKit/IOService.h" "$out/mock/IOKit/IOLib.h"
+g++ "${flags[@]}" -I"$kit" -I"$out/mock" "$dev/tests/test_camera_inventory.cpp" -o "$out/inventory"
+"$out/inventory" >"$out/inventory.log"
+tail -1 "$out/inventory.log"
 objects=()
 for unit in "$kit"/ArmSmmu4K{,Context,Program}.c "$src"/../{Tb520fuIris/Sm8550AppsSmmu,Tb520fuA750/QcomRpmh}.c; do
     obj="$out/$(basename "$unit" .c).host.o"

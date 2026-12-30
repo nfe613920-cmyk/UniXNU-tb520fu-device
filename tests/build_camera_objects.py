@@ -19,7 +19,7 @@ cpp = json.loads(record.read_text().strip().rstrip(","))
 includes = [out, dev.parent / "dev/kits/ArmSmmu4K", dev / "package", tree / "build/storage-abi/include",
             tree / ".cache/xnu-work/osfmk", tree / ".cache/xnu-work/libkern"]
 objects = []
-for name in ("Sensor", "Controller", "BoardIo", "Hardware", "FrameDomain", "XnuMachine", "ServiceOwner", "BoardServices", "Session"):
+for name in ("CameraService", "Sensor", "Controller", "BoardIo", "Hardware", "FrameDomain", "XnuMachine", "ServiceOwner", "BoardServices", "Session"):
     source = dev / "package/Tb520fuCamera" / (name + ".cpp")
     obj = out / (name + ".o")
     cmd = helper["compile_command"](cpp, source, obj, includes,
@@ -52,7 +52,7 @@ extra_includes = [
     framework / "kits/AdrenoPM4", framework / "drivers/Adreno740", build / "tb520fu-a750",
     framework / "drivers/ArmCpu",
 ]
-for name in ("LapisVblank.cpp", "LapisRefresh.cpp", "Tb520fuBacklight/Backlight.cpp",
+for name in ("Macos27Services.cpp", "LapisVblank.cpp", "LapisRefresh.cpp", "Tb520fuBacklight/Backlight.cpp",
              "Tb520fuAudio/Tb520fuAudio.cpp", "Tb520fuSensors/Tb520fuSensors.cpp",
              "Tb520fuOtg/Tb520fuOtg.cpp", "Tb520fuUsbCdc/CdcXnu.c", "Tb520fuWifi/Wifi.cpp",
              "Tb520fuIris/Tb520fuIrisVideo.cpp", "Tb520fuA750/Tb710fuA750Driver.cpp"):
@@ -60,8 +60,10 @@ for name in ("LapisVblank.cpp", "LapisRefresh.cpp", "Tb520fuBacklight/Backlight.
     obj = out / (source.stem + ".o")
     rec = c if source.suffix == ".c" else cpp
     extra = []
-    if name.startswith(("Lapis", "Tb520fuBacklight", "Tb520fuAudio", "Tb520fuWifi")):
+    if name.startswith(("Macos27", "Lapis", "Tb520fuBacklight", "Tb520fuAudio", "Tb520fuWifi")):
         extra = ["-include", str(build / "tb520fu-gop-display/macos-target.h")]
+    if name == "Macos27Services.cpp":
+        extra.append("-DLAPIS_CAMERA_INVENTORY")
     cmd = helper["compile_command"](rec, source, obj, [source.parent, *includes, *extra_includes], extra)
     subprocess.run(cmd, cwd=rec["directory"], check=True)
     objects.append(obj)
@@ -87,3 +89,14 @@ for insn in (r"dc\s+civac,", r"dc\s+ivac,", r"dsb\s+sy"):
     if not re.search(insn, asm):
         raise SystemExit(f"Missing cache maintenance or barrier: {insn}")
 print(f"{len(refs)} internal references resolved; CIVAC, IVAC and DSB present")
+detail = subprocess.check_output(["llvm-objdump", "-d", "--demangle", out / "XnuMachine.o"], text=True)
+for suffix, op in (("long long*)", "ldr"), ("long long)", "str")):
+    bodies = [block for block in detail.split("\n\n") if "XnuMachine::registers(" in block
+              and suffix + ">:" in block]
+    if len(bodies) != 1 or not re.search(r"\b"+op+r"\s+x\d+,\s*\[x\d+, w\d+, uxtw\]", bodies[0]):
+        raise SystemExit("Missing aligned TTBR operation: "+op)
+calls = subprocess.check_output(["llvm-objdump", "-r", out / "Macos27Services.o"], text=True)
+for name in ("__GLOBAL__sub_I_CameraService.cpp", "_lapis_camera_register"):
+    if not re.search(r"ARM64_RELOC_BRANCH26\s+" + re.escape(name) + r"$", calls, re.M):
+        raise SystemExit("Missing camera bootstrap call: "+name)
+print("TTBR 64-bit load/store and both camera registration calls present")

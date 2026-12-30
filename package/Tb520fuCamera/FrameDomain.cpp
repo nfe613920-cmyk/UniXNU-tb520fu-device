@@ -15,7 +15,6 @@ bool FrameDomain::attach(unsigned bytes, Buffer &b)
     if (pending() || frame.va || !bytes || bytes > 0x400000 || !m.lock(Shared::smmu)) return false;
     const sm8550_apps_smmu_io io{&m,rd,wr};
     const uint16_t streams[] = {0x800,0x820}; // DT 0x800 mask 0x20
-    ArmSmmu4KIo kit = m.registers();
     bool ok = false;
     do {
         if (sm8550_apps_smmu_pick(&io,streams,2,&d)) break;
@@ -38,9 +37,12 @@ bool FrameDomain::attach(unsigned bytes, Buffer &b)
         wr(&m,cb+4,oldActlr|1); // lapis qcom,actlr <0x800 0x20 1>
         if (rd(&m,cb+4)!=(oldActlr|1)) break;
         ArmSmmu4KProgramResult r{};
+        auto kit = m.registers(cb);
         auto status = ArmSmmu4KProgramDisabledContext(&kit,d.bank,&context,budget,&r);
         programmed = r.must_retain_tables || r.enabled;
-        if (status || !r.enabled) break;
+        if (status || !r.enabled || !r.readback_valid || r.context_offset!=cb ||
+            r.readback.ttbr0!=((uint64_t(d.asid)<<48)|tables.pa) ||
+            r.readback.ttbr1!=(uint64_t(d.asid)<<48)) break;
         checkSlots = true;
         if (sm8550_apps_smmu_route(&io,&d)) break;
         b.iova = iova;
@@ -81,7 +83,7 @@ bool FrameDomain::retire()
             checkSlots = false;
         }
         if (programmed) {
-            auto kit = m.registers();
+            auto kit = m.registers(cb);
             ArmSmmu4KProgramResult r{};
             if (ArmSmmu4KDisableOwnedContext(&kit,d.bank,&context,budget,&r) ||
                 !r.disabled_verified || !r.tlb_synchronized || r.must_retain_tables) return false;

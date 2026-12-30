@@ -123,6 +123,25 @@ def decode(name, data):
     mode = matches[0]
     require(mode[22] == (1 if slot == 2 else 4), "lane count")
 
+    require(mode[23] == 1 and mode[25:27] == (20 if slot == 2 else 26, 0),
+            "unexpected D-PHY settle field")
+
+    # In these exact V5 modules laneAssign is a uint16 followed by
+    # a separate combo-mode byte. Only lane_count low nibbles are used.
+    assignment = (2661, 4926, 597)[slot]
+    def scalar(key, width):
+        number, off, n, _ = words(index+16*(key-1), 4)
+        require(number == key and n == width and off+n <= size, "CSI object")
+        return int.from_bytes(data[base+off:base+off+n], "little")
+    lanes = scalar(assignment, 2)
+    require(lanes == (0x10 if slot == 2 else 0x3210) and scalar(assignment+1, 1) == 0,
+            "CSI lane assignment or combo mode")
+    mask = 0x80
+    for lane in range(mode[22]):
+        mask |= 1 << (2*((lanes >> (4*lane)) & 15))
+    require(mask == (0x81 if slot == 2 else 0xd5), "CSI lane enable")
+    print(name, "laneAssign", hex(lanes), "enable", hex(mask), "settle", mode[25])
+
     def writes(count, key):
         rows = obj(key)
         require(len(rows) == count*10, "register count")

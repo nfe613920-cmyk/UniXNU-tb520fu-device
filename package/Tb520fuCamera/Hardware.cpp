@@ -2,6 +2,7 @@
 // SM8650 sequence based on UniXNU-tb710fu@4c507c1 and lapis Iris/RpmhIrq.
 // Never issue shared-rail votes without the system voter's paired values.
 #include "Hardware.h"
+#include "BoardPolicy.h"
 
 namespace lapis_camera {
 namespace {
@@ -232,7 +233,8 @@ bool Hardware::cciPins(unsigned data, unsigned clk)
 }
 bool Hardware::route(unsigned n, unsigned clk)
 {
-    if (!permitted() || n!=p->phy || clk!=p->mclk || !settle || lanes!=(p->slot==2 ? 0x81 : 0xd5))
+    if (!permitted() || n!=p->phy || clk!=p->mclk ||
+        settle!=BoardPolicy::settle(p->slot) || lanes!=BoardPolicy::lanes(p->slot))
         return false;
     const unsigned a[]={addr[5]+8,addr[5],addr[5]+4}, v[]={7,880,1};
     rail=true;

@@ -2,6 +2,7 @@
 // SM8650 sequences adapted from UniXNU-tb710fu@4c507c1 Tb710fuCamera.cpp.
 // Apertures and board routes: lapis live.dtb. No physical-address DMA.
 #include "Controller.h"
+#include "BoardPolicy.h"
 
 namespace lapis_camera {
 namespace {
@@ -201,7 +202,7 @@ bool Controller::receiver(const Profile &v, bool arm)
     Buffer b{};
     if (mapped || !hw.route(v.phy, v.mclk) || !hw.mapFrame(stride, v.height(), bytes, b)) return false;
     mapped = true;
-    if (!b.settle || (v.lanes() == 4 ? b.laneMask != 0xd5 : b.laneMask != 0x81) ||
+    if (v.slot>=3 || b.settle!=BoardPolicy::settle(v.slot) || b.laneMask!=BoardPolicy::lanes(v.slot) ||
         !b.iova || (b.iova & 255) || b.iova > (1ull<<40)-bytes ||
         b.capacity < bytes || hw.faulted() || (f.get(0x1400) & 1)) return false;
     startPhy(phy.base, b);

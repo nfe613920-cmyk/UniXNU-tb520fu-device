@@ -1,17 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #pragma once
 #include "Session.h"
+#include "BoardPolicy.h"
 
 namespace lapis_camera {
-// Trusted platform facts that cannot be inferred from idle MMIO. No permissive
-// defaults. The boot owner must keep these valid for the entire session.
-struct BoardPolicy {
-    unsigned mm0;
-    uint8_t settle[3], lanes[3];
-    bool ldoi2ExclusiveOff, ldoi3At1200, receiverIrqsMasked, linearGopExclusive;
-    // Confirmed D-PHY error bits only. Keep all raw status words for diagnosis.
-    unsigned phyError[11];
-};
 struct ReceiverReport {
     unsigned slot, rx, rdi, violation, overflow, phy[11];
     bool fault;

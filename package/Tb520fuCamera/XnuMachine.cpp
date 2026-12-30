@@ -31,6 +31,7 @@ bool XnuMachine::open(unsigned a, unsigned n)
 }
 void XnuMachine::close()
 {
+    contextOffset=0;
     if (db) { IOFreeData(db,dbBytes); db=nullptr; }
     while (count) windows[--count].map->release();
 }
@@ -140,8 +141,9 @@ void XnuMachine::sync(Memory &mem, bool forCpu)
     barrier();
 }
 
-ArmSmmu4KIo XnuMachine::registers()
+ArmSmmu4KIo XnuMachine::registers(unsigned context)
 {
+    contextOffset=context;
     constexpr unsigned base=SM8550_APPS_SMMU_BASE, size=SM8550_APPS_SMMU_SIZE;
     return {this,size,
         [](void *c,size_t off,uint32_t *v) {
@@ -150,7 +152,7 @@ ArmSmmu4KIo XnuMachine::registers()
             return 0;
         },
         [](void *c,size_t off,uint64_t *v) {
-            if (off>size-8) return 1;
+            if (!cameraTtbr(static_cast<XnuMachine *>(c)->contextOffset,off)) return 1;
             auto *ptr=static_cast<XnuMachine *>(c)->at(base+unsigned(off),8);
             if (!ptr) return 1;
             *v=*reinterpret_cast<volatile uint64_t *>(ptr);
@@ -163,7 +165,7 @@ ArmSmmu4KIo XnuMachine::registers()
             return 0;
         },
         [](void *c,size_t off,uint64_t v) {
-            if (off>size-8) return 1;
+            if (!cameraTtbr(static_cast<XnuMachine *>(c)->contextOffset,off)) return 1;
             auto *ptr=static_cast<XnuMachine *>(c)->at(base+unsigned(off),8);
             if (!ptr) return 1;
             *reinterpret_cast<volatile uint64_t *>(ptr)=v;

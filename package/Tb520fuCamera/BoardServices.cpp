@@ -38,15 +38,10 @@ extern "C" unsigned lapis_camera_reserved_bank()
 namespace lapis_camera {
 bool BoardServices::reserve(unsigned index,Grant &g)
 {
-    if (index>=3 || token || !policy.ldoi2ExclusiveOff || !policy.ldoi3At1200 ||
-        !policy.receiverIrqsMasked || !policy.linearGopExclusive) return false;
-    unsigned known=0;
-    for (unsigned mask : policy.phyError) known|=mask;
-    if (!known || !usbReady()) return false;
+    if (index>=3 || token || !policy.ready() || !usbReady()) return false;
     mx=lapis_gpu_mx_plus_one();
     arc=lapis_iris_arc_pair();
-    if (!mx || mx>16 || (arc&0xfffff0f0u)!=0x10000 || !policy.settle[index] ||
-        policy.lanes[index]!=(index==2 ? 0x81 : 0xd5)) return false;
+    if (!mx || mx>16 || (arc&0xfffff0f0u)!=0x10000) return false;
     if (!m.open(mdp,0x16000) || !m.open(first,15*lapis_scan::stride+64) ||
         !m.open(ife,0x2800) || !m.open(phy(index),8192) ||
         !m.open(SM8550_APPS_SMMU_BASE,SM8550_APPS_SMMU_SIZE) || !m.lock(Shared::smmu)) {
@@ -67,7 +62,7 @@ bool BoardServices::reserve(unsigned index,Grant &g)
     report={};
     report.slot=slot;
     g={{arc&255,(arc>>8)&255,mx-1,0x60000001,policy.mm0},d.bank,
-       policy.settle[index],policy.lanes[index],true,true,true,true,true};
+       policy.settle(index),policy.lanes(index),true,true,true,true,true};
     return true;
 }
 

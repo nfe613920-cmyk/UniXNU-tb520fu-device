@@ -4,10 +4,15 @@
 
 class IOMemoryMap;
 namespace lapis_camera {
+inline bool cameraTtbr(unsigned context, size_t off)
+{
+    return context && !(context & 4095) && context<=SM8550_APPS_SMMU_SIZE-4096 &&
+           (off==context+0x20 || off==context+0x28);
+}
 class XnuMachine final : public Machine {
     struct Window { unsigned base, bytes; volatile uint8_t *ptr; IOMemoryMap *map; };
     Window windows[14]{};
-    unsigned count=0;
+    unsigned count=0, contextOffset=0;
     uint8_t *db=nullptr;
     void *locks[2]{};
     volatile uint8_t *at(unsigned a, unsigned n);
@@ -23,7 +28,7 @@ class XnuMachine final : public Machine {
     bool allocate(Memory &, unsigned bytes, unsigned bits) final;
     void freeMemory(Memory &) final;
     void sync(Memory &, bool forCpu) final;
-    ArmSmmu4KIo registers() final;
+    ArmSmmu4KIo registers(unsigned) final;
 public:
     XnuMachine() = default;
     XnuMachine(const XnuMachine &)=delete;

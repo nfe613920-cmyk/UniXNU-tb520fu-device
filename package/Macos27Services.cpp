@@ -36,6 +36,10 @@ extern "C" void lapis_cpu_start(void);
 extern "C" void tb520fu_keys_start(void);
 extern "C" void tb520fu_audio_meta_init(void) __asm__("__GLOBAL__sub_I_Tb520fuAudioService.cpp");
 extern "C" void tb520fu_audio_start(void);
+#ifdef LAPIS_CAMERA_INVENTORY
+extern "C" void lapis_camera_meta_init(void) __asm__("__GLOBAL__sub_I_CameraService.cpp");
+extern "C" void lapis_camera_register(IOService *);
+#endif
 extern "C" void tb520fu_battery_meta_init(void) __asm__("__GLOBAL__sub_I_Tb520fuBattery.cpp");
 extern "C" void tb520fu_battery_start(void);
 extern "C" void tb710fu_adsp_probe(void);
@@ -334,6 +338,9 @@ extern "C" void native_tb520fu_services_start(void)
     }
     tb520fu_aks_meta_init();
     tb520fu_audio_meta_init();
+#ifdef LAPIS_CAMERA_INVENTORY
+    lapis_camera_meta_init();
+#endif
     tb520fu_battery_meta_init();
     if (tb520fu_otg_meta_init) tb520fu_otg_meta_init();
     if (aesParentOk) tb520fu_aes_meta_init();
@@ -351,6 +358,9 @@ extern "C" void native_tb520fu_services_start(void)
         return;
     }
 
+#ifdef LAPIS_CAMERA_INVENTORY
+    lapis_camera_register(resources);
+#endif
     tb520fu_identity_init();
     tb520fu_aks_ext_init();
     tb520fu_fairplay_diag_register();
