@@ -13,7 +13,7 @@ namespace {
 constexpr unsigned sm=0x15000000, cc=0xade0000, rsc=0x17a20000, tcs=rsc+0xd00;
 constexpr unsigned own=tcs+1344, cb=sm+(128+71)*4096, ife=0xaccb000;
 enum Failure { good, privacy, window, db, missingLock, busyTcs, pllTimeout, sourceTimeout,
-               noSupply, noTiming, conflict, noFrame, noIrq, failedRoute, fence, timeout, stolen, releaseBusy, badRoot, badAsid, overrun, wrongDone, layoutDrift, fault };
+               noSupply, noTiming, conflict, noFrame, noIrq, failedRoute, fence, timeout, stolen, releaseBusy, badRoot, badAsid, overrun, wrongDone, layoutDrift, noPixels, shortRow, skippedRow, slotDrift, fault };
 
 enum Mode { attachFail, pass, shared, reject, hidden, badVote, irqFault, rxFault, deny, wedged, maskFail, lateIrq, missingDone, lost };
 Mode mode=pass;
@@ -25,7 +25,7 @@ void *context;
 
 struct ModelBus final : Machine, Owner, RailAuthority {
     bool denyRail=false, stuck=false, low=false, powered=false;
-    bool dischargeFailure=false, loseOnDone=false;
+    bool dischargeFailure=false, loseOnDone=false, loseBeforeStart=false;
     unsigned sampleFault=0;
     unsigned generation=0, heldRail=0, samples=0;
     unsigned acquire(unsigned ppid,unsigned consumers) override {
@@ -39,8 +39,10 @@ struct ModelBus final : Machine, Owner, RailAuthority {
         if (!heldRail || lease!=heldRail) return false;
         if (!on && dischargeFailure && current && current->releases) return false;
         bool voltage=stuck || (!low && (current ? current->powered : powered));
-        out={heldRail,samples,0x8c2,0x3f,true,false,voltage ? RailState::regulated : RailState::discharged};
+        out={heldRail,samples,0x8c2,0x3f,true,false,voltage ? RailState::regulated : RailState::discharged,
+             voltage ? 880000u : 0u,voltage ? 912000u : 0u};
         if (sampleFault==1 || (loseOnDone && current && current->polls && on)) out.foreignVote=true;
+        if (loseBeforeStart && current && current->allocations && on) out.allVotersPinned=false;
         if (sampleFault==2) out.allVotersPinned=false;
         if (sampleFault==3) --out.generation;
         if (sampleFault==4) out.ppid=0x8c3;
@@ -48,6 +50,10 @@ struct ModelBus final : Machine, Owner, RailAuthority {
         if (sampleFault==6) out.output=RailState::transitioning;
         if (sampleFault==7) out.sequence=1;
         if (sampleFault==8) out.output=RailState::fault;
+        if (sampleFault==9) out.highUv=880000;
+        if (sampleFault==10) out.lowUv=1;
+        if (sampleFault==11) out.lowUv=879999;
+        if (sampleFault==12) out.highUv=912001;
         return true;
     }
     void release(unsigned lease) override {
@@ -55,6 +61,7 @@ struct ModelBus final : Machine, Owner, RailAuthority {
         heldRail=0;
     }
     bool physicalRail(bool on) override { return bool(vrm)==on; }
+    bool routes(unsigned a,unsigned b) const override { return a==16 && b==17; }
     unsigned grantedBank() const override { return 71; }
     std::map<unsigned,unsigned> regs;
     bool integrated=false, mappedReceiver=false;
@@ -282,7 +289,14 @@ struct ModelBus final : Machine, Owner, RailAuthority {
                     dst[4]|=(sample%4)<<(k*2);
                 }
             }
-        } else frame[0]=123;
+        } else {
+            unsigned h=slot==2 ? 1200 : 1560, pitch=slot==2 ? 2000 : 2640;
+            for (unsigned y=0;y<h;++y) {
+                if (fail==noPixels || (fail==skippedRow && y==h/2)) continue;
+                unsigned n=fail==shortRow && y==h-1 ? pitch-32 : pitch;
+                memset(frame+y*pitch,123,n);
+            }
+        }
         if (fail==overrun) frame[slot==2 ? 2400000 : 4118528]^=1;
         regs[ife+0x1478]=fail==wrongDone ? 0x2100 : 0x2000;
         regs[ife+0x588]=slot==2 ? (1200u<<16)+1600 : (1560u<<16)+2104;
@@ -354,7 +368,7 @@ static void checkService()
             [](void *,unsigned s,Grant &g) {
                 assert(!current->held && current->slot==s);
                 g={{2,0,1,0x60100001},71,BoardPolicy::settle(s),BoardPolicy::lanes(s),
-                   true,true,true,true,true,false,0x50080,0x400a0,0x60000050,current,current->acquire(0x8c2,63)};
+                   true,true,true,true,true,false,0x50080,0x400a0,0x60000050,current,current->acquire(0x8c2,63),0,16,17};
                 if (mode==shared) g.ldoi2Idle=false;
                 if (mode==badVote) g.other[3]=0xffffffff;
                 return current->held=true;
@@ -488,11 +502,16 @@ static void boardChecks()
     auto bad=cfg;
     bad.ldo.authority=nullptr;
     assert(!bad.ready() && bad.ready(false));
-    for (auto field:{&cfg.acl.apssContextRW,&cfg.acl.ttbr0RW64,&cfg.acl.ttbr1RW64,&cfg.phyVerified}) {
+    for (auto field:{&cfg.acl.apssContextRW,&cfg.acl.ttbr0RW64,&cfg.acl.ttbr1RW64,&cfg.acl.globalRead,
+                     &cfg.acl.bankConfigRW,&cfg.acl.routeRW,&cfg.phyVerified}) {
         *field=false;
         assert(!cfg.ready() && cfg.ready(false));
         *field=true;
     }
+    bad=cfg; bad.acl.slot0=17;
+    assert(!bad.ready());
+    bad=cfg; bad.acl.slot1=128;
+    assert(!bad.ready());
     bad=cfg; bad.acl.context+=4096;
     assert(!bad.ready());
     bad=cfg; bad.acl.sid1=0x800;
@@ -525,7 +544,7 @@ static void boardChecks()
         assert(!s.reserve(s.cookie,0,g) && !b.opened && !b.locked);
         reg=0;
     }
-    for (unsigned n=1;n<=8;++n) {
+    for (unsigned n=1;n<=10;++n) {
         b.sampleFault=n;
         if (n==7) {
             unsigned l=b.acquire(0x8c2,63),last=0;
@@ -533,7 +552,14 @@ static void boardChecks()
             b.release(l);
         } else assert(!s.reserve(s.cookie,0,g) && !b.heldRail && !b.opened);
     }
-    b.sampleFault=0;
+    b.powered=true;
+    for (unsigned n:{11u,12u,0u}) {
+        b.sampleFault=n;
+        unsigned l=b.acquire(0x8c2,63),last=0;
+        assert(b.physical(l,true,last)==(n==0));
+        b.release(l);
+    }
+    b.powered=false;
     b.denyRail=true;
     assert(!s.reserve(s.cookie,0,g) && !b.heldRail);
     b.denyRail=false;
@@ -565,10 +591,11 @@ static void boardChecks()
     b.regs[cb]=1;
     assert(!s.reserve(s.cookie,0,g) && lapis_camera_reserved_bank()==~0u);
     b.regs[cb]=0;
-    for (unsigned which=1;which<3;++which) {
+    for (unsigned which=1;which<4;++which) {
         bad=cfg;
         if (which==1) bad.ldo.address+=32;
         if (which==2) bad.acl.id1++;
+        if (which==3) bad.acl.slot1++;
         BoardServices mismatch(b,bad);
         assert(!mismatch.callbacks().reserve(&mismatch,0,g) && !b.opened);
     }
@@ -616,18 +643,21 @@ static void boardChecks()
     s.dismiss(s.cookie,8);
     assert(b.regs[first]==0xff010203 && b.regs[first+4]==0x12345678);
     s.release(s.cookie);
-    for (unsigned i=0;i<3;++i) for (unsigned j=0;j<9;++j) {
+    for (unsigned i=0;i<3;++i) for (unsigned j=0;j<13;++j) {
         unsigned phy=(i==0 ? 0xacec000 : i==1 ? 0xace4000 : 0xace6000);
-        const unsigned a[]={ife+0x9c,ife+0xec,ife+0x1264,ife+0x1268,phy+0x10b0,ife+0x9c,ife+0x9c,ife+0x9c,ife+0xec};
-        const unsigned v[]={1<<19,1<<14,1,1,2,0x7c000,1<<20,1u<<31,1u<<31};
+        const unsigned a[]={ife+0x9c,ife+0xec,ife+0x1264,ife+0x1268,phy+0x10b0,ife+0x9c,ife+0x9c,ife+0x9c,ife+0xec,
+                            ife+0x7c,ife+0x7c,ife+0x7c,ife+0x7c};
+        const unsigned v[]={1<<19,1<<14,1,1,2,0x7c000,1<<20,1u<<31,1u<<31,2,1<<18,1<<19,1<<20};
         assert(s.reserve(s.cookie,i,g) && s.present(s.cookie,10,dot,16));
         assert(g.settle==(i==2 ? 20 : 26) && g.lanes==(i==2 ? 0x81 : 0xd5));
         b.regs[ife+0xec]=24;
-        b.regs[ife+0x9c]=0x3ff;
+        b.regs[ife+0x9c]=i==2 ? 0x311 : 0x3ff;
         assert(!s.receiverFault(s.cookie,i));
         b.regs[a[j]]=v[j];
         assert(s.receiverFault(s.cookie,i) && board.errors().slot==i);
         const auto &err=board.errors();
+        assert(err.laneSot==(i==2 ? 1u : 15u) && err.laneEot==err.laneSot);
+        if (j>=9) assert(err.topErrors==v[j]);
         if (j==0) assert(err.crc && !err.ecc);
         if (j==4) assert(err.errorPhy[0]==2 && !err.unknownPhy[0]);
         if (j==5) assert(err.laneOverflow==15 && err.eccWarning);
@@ -636,6 +666,14 @@ static void boardChecks()
         if (j==8) assert(err.unknownRdi);
         b.regs[a[j]]=0;
         assert(s.receiverFault(s.cookie,i));
+        s.dismiss(s.cookie,10);
+        s.release(s.cookie);
+    }
+    for (unsigned bit:{2u,4u,8u,32u,64u,128u,1024u}) {
+        assert(s.reserve(s.cookie,2,g) && s.present(s.cookie,10,dot,16));
+        b.regs[ife+0x9c]=bit;
+        assert(s.receiverFault(s.cookie,2));
+        assert(board.errors().unexpectedLanes==(bit<16 ? bit : (bit>>4)&15));
         s.dismiss(s.cookie,10);
         s.release(s.cookie);
     }
@@ -659,7 +697,7 @@ static void boardChecks()
     // together. Probe has no PHY or bank authorization even in this model.
     constexpr unsigned baseline=0x60004040;
     b.regs[ife+0x9c]=0;
-    for (unsigned i=0;i<3;++i) for (unsigned step=0;step<7;++step) {
+    for (unsigned i=0;i<3;++i) for (unsigned step=0;step<8;++step) {
         bool probing=step==0;
         auto policy=probing ? BoardPolicy::platform() : BoardPolicy::model(b);
         if (step==1) policy.phyBenign[10]=0x40; // synthetic classification only
@@ -668,6 +706,7 @@ static void boardChecks()
         b.low=step==4;
         b.dischargeFailure=step==5;
         b.loseOnDone=step==6;
+        b.loseBeforeStart=step==7;
         bus.mm0=baseline;
         bus.integrated=bus.held=true;
         b.mappedReceiver=false;
@@ -713,7 +752,8 @@ static void boardChecks()
                 b.regs[status]=0;
             }
             if (step==6) assert(result==Result::cleanup && !bus.allocations && !hw.data());
-            if (step==4) assert(!bus.polls && !bus.allocations);
+            if (step==4 || step==7 || step==2) assert(!bus.polls && !bus.allocations);
+            if (step==7) assert(bus.cpu && !bus.regs[ife+0x1400]);
             if (step==5) {
                 assert(b.heldRail && !bus.vrm && !bus.powered && !hw.data());
                 unsigned last=0;
@@ -734,7 +774,7 @@ static void boardChecks()
         assert(!bus.allocations && !b.opened && !bus.opened && !bus.irqOn && bus.mm0==baseline);
         assert(!bus.vrm && !b.heldRail && !hw.data());
         assert(probing || (bus.railReads==4 && bus.releases==1));
-        b.low=false;
+        b.low=b.loseBeforeStart=false;
         LapisDisplayWriter resumed;
         assert(resumed);
         current=nullptr;
@@ -809,7 +849,7 @@ static void boardChecks()
     puts("Six-PHY exclusion, physical rail failure/retry, bank filtering and three RAW10 pixel ramps passed");
     puts("MM0 zero/max, stale IRQ, missing or changing votes, rollback retry and LDOI2 veto passed");
     puts("Integrated three probes and three RAW10 frames, unknown PHY veto, RPMh retry and GOP release passed");
-    printf("Board services: GOP readback, edge timeout/wrap, votes, bank exclusion and 27 receiver faults passed\n");
+    printf("Board services: GOP readback, edge timeout/wrap, votes, bank exclusion and 46 receiver faults passed\n");
 }
 int main()
 {
@@ -818,6 +858,7 @@ int main()
         Hardware hw(bus,bus);
         Board board(hw);
         Sensor sensor(board);
+        if (i==slotDrift) bus.regs[sm+0x840]=0x80001940;
         auto result=sensor.capture(slot);
         if (i==good) {
             assert(result==Result::ok && bus.cpu && bus.releases==1 && bus.enables==1);
@@ -840,7 +881,10 @@ int main()
                 assert(sensor.stop()==Result::cleanup && bus.allocations==2);
                 bus.regs[ife+0x1478]=0x2000;
             }
-            if (i==overrun) assert(bus.cpu && !bus.allocations);
+            if (i==overrun || i==noPixels || i==shortRow || i==skippedRow)
+                assert(bus.cpu && !bus.allocations && bus.polls);
+            if (i==slotDrift)
+                assert(!bus.allocations && !bus.polls && bus.regs[sm+0x840]==0x80001940);
             if (i==badRoot || i==badAsid) assert(!bus.polls && !bus.cpu && !bus.regs[sm+0x840]);
             if (i==stolen || i==timeout || i==fence)
                 assert(bus.allocations==2 && bus.held && !bus.cpu);

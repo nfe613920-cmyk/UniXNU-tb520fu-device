@@ -71,7 +71,15 @@ require(struct.unpack_from("<I", text, 0x154708)[0] == 0xb9402319 and
 strings = section(ko, b".rodata.str1.1")
 desc = {pc-8: strings[t:strings.index(0, t)] for pc, info, t in
         struct.iter_unpack("<QQq", section(ko, b".rela.rodata"))
-        if info == 0x39d700000101 and 0x8cd0 <= pc < 0x92a0}
+        if info == 0x39d700000101 and 0x8cd0 <= pc < 0x9320}
+for i, (bit, name) in enumerate(((1, b"FATAL_SENSOR_SWITCHING_IRQ"), (18, b"ERROR_NO_VOTE_DN"),
+                                 (19, b"ERROR_VOTE_UP_LATE"), (20, b"ERROR_RDI_LINE_BUFFER_CONFLICT"))):
+    base = 0x92a8 + 32*i
+    require(struct.unpack_from("<I", ro, base)[0] == 1 << bit and desc[base] == name,
+            "CSID top IRQ classification")
+require([desc[0x8cd0 + 24*i] for i in range(11)] ==
+        [f"DL{i}_{event}".encode() for event in ("EOT", "SOT") for i in range(4)] +
+        [b"LONG_PKT", b"SHORT_PKT", b"CPHY_PKT_HDR"], "CSID lane transitions")
 for base, count, mask in ((0x8cd0, 27, 0x03fff800), (0x8fd0, 30, 0x3f1c61e7)):
     errors = 0
     for i in range(count):
@@ -86,7 +94,7 @@ for base, count, mask in ((0x8cd0, 27, 0x03fff800), (0x8fd0, 30, 0x3f1c61e7)):
 require([desc[0x8cd0 + i*24] for i in range(14, 21)] ==
         [b"WARNING_ECC"] + [f"ERROR_LANE{i}_FIFO_OVERFLOW".encode() for i in range(4)] +
         [b"ERROR_CRC", b"ERROR_ECC"], "CSID lane, CRC and ECC semantics")
-print("Verified 27 CSID RX and 30 path descriptor bits, 20 PHY status and 11 clear words")
+print("Verified 4 CSID top, 27 RX and 30 path descriptor bits, 20 PHY status and 11 clear words")
 # cam_csiphy_irq delegates status processing and acknowledges the interrupt.
 sym, names = section(ko, b".symtab"), section(ko, b".strtab")
 calls = {}

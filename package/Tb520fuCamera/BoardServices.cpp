@@ -137,7 +137,8 @@ bool BoardServices::acquire(unsigned index,Grant &g)
     if (previous==~0u) __atomic_store_n(&reserved,policy.bank,__ATOMIC_RELEASE);
     bool ok=lapis_camera_reserved_bank()==policy.bank &&
             m.get(SM8550_APPS_SMMU_BASE+0x24)==policy.acl.id1 &&
-            window.pick(d);
+            window.pick(d) && d.count==2 &&
+            d.slots[0]==policy.acl.slot0 && d.slots[1]==policy.acl.slot1;
     if (!ok && previous==~0u) __atomic_store_n(&reserved,~0u,__ATOMIC_RELEASE);
     // ArmCpu retains the callback until shutdown. Keep the bank out of peer
     // candidate lists even after the context and all mapping slots are free.
@@ -145,7 +146,7 @@ bool BoardServices::acquire(unsigned index,Grant &g)
     if (!ok) return false;
     g={{arc&255,(arc>>8)&255,mx-1,0x60000001},d.bank,
        policy.settle(index),policy.lanes(index),true,true,true,true,true,false,
-       mm.address,ldo.address,policy.acl.id1,policy.ldo.authority,railLease,sampleSequence};
+       mm.address,ldo.address,policy.acl.id1,policy.ldo.authority,railLease,sampleSequence,d.slots[0],d.slots[1]};
     return true;
 }
 
@@ -207,7 +208,15 @@ bool BoardServices::inspect(unsigned index)
     if (probe || !token || slot!=index) return true;
     // PixelOS camera.ko cam_ife_csid_lite_880_{rx,path}_irq_desc and
     // csiphy_v2_2_0. Sample before W1C and never clear a peer's interrupt.
+    report.top |= m.get(ife+0x7c);
+    report.topErrors=report.top&0x1c0002u; // switch, vote down/up, line-buffer conflict
     report.rx |= m.get(ife+0x9c);
+    report.laneEot=report.rx&15;
+    report.laneSot=(report.rx>>4)&15;
+    // The macro uses DL0 only. A missing event is not proof of a lost lane:
+    // events can be masked, but a transition on an inactive lane is suspect.
+    report.unexpectedLanes=(report.laneEot|report.laneSot)&(index==2 ? 14u : 0u);
+    report.fault |= report.topErrors || report.unexpectedLanes || (report.rx & (1u<<10));
     report.rdi |= m.get(ife+0xec);
     report.violation |= m.get(ife+0x1264);
     report.overflow |= m.get(ife+0x1268);

@@ -1,4 +1,4 @@
-# TB520FU 三摄控制（dev，B-175）
+# TB520FU 三摄控制（dev，B-176）
 
 开发验证内核已离线链接相机和只读 IOKit 登记服务。未在实机运行，没有开机探测、采集或应用预览。只支持 HA2437CC 上 Android 相机服务加载的这组三个模组。其他批次不要直接使用。
 
@@ -21,7 +21,7 @@
 从工作区根运行，选择新的输出目录。第一步需要 B165/dlkm/lib/modules/camera.ko 、本地 CamX、build/PixelOS-1128/vendor_boot.img 与 liblz4.so.1。后两步使用现有 dual 目录的 dev XNU 目标、编译记录和链接归档。
 
 ```bash
-out=build/tb520fu-dev/B175-check
+out=build/tb520fu-dev/B176-check
 bash work/tb520fu/tests/check_camera.sh "$out"
 python3 -B work/tb520fu/tests/build_camera_objects.py "$out"
 python3 -B work/tb520fu/tests/link_camera_kernel.py "$out"
@@ -111,3 +111,12 @@ B-174 的透传假设已由本节替代。对照同 SoC 的 [RDI 格式选择](h
 - [v2.2.0 PHY 自测表](https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8650/blob/oneplus/sm8650_v_15.0.0_oneplus12/vendor/qcom/opensource/camera-kernel/drivers/cam_sensor_module/cam_csiphy/include/cam_csiphy_2_2_0_hwreg.h#L2158-L2197) 的 0x10 掩码与普通采集 0x10b0 起的状态字分属不同寄存器。固定模块数据区 0x75c50 和 0x7bef8 已加入测试。通用中断中未知位仍拒帧。
 - ArmSmmu4K 回调限制 32 位寄存器地址及方向，TTBR 只接受指定上下文原生 64 位访问。配置、故障检查和撤销前复核 ID1 与 bank，布局漂移保留已占用的映射。软件地址检查无法授予 XPU 权限。模拟 bank 71 不作为生产凭据。
 - ProbeBlockers=0，PolicyBlockers=0x31，仍为 offline。未采集真实图像。验证脚本和固件核对命令见上文。
+
+## B-176　启动写入前复核与 RAW10 漏写检测（离线）
+
+- tests/check_camera_firmware.py 核对 live.dtb 的 34 个 VADC 和 6 个 GLINK ADC 通道。SID 8 仅列出 PM8550VE 芯片温度 0x803，GLINK ADC 仅列出两颗 SMB1396，GLINK 调试总线 0 仅列出 SID 7。独立 SPMI debug 节点存在不代表已授予观测或仲裁权限。
+- CaptureLease.h 要求含测量不确定度的电压区间。使用 DT 调压范围 880000 至 912000 µV 作为保守模拟准入条件，尚无实测容差。关断必须由提供方确认放电，低于工作电压本身不能证明放电完成。Hardware.cpp 在写 WM CFG 前重新采样并检查接收端、隐私和 SMMU，失败时不启动写入。
+- 对照 PixelOS camera.ko 的 .rodata 0x92a8 和 [SM8650 lite880 中断描述符](https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8650/blob/oneplus/sm8650_v_15.0.0_oneplus12/vendor/qcom/opensource/camera-kernel/drivers/cam_isp/isp_hw_mgr/isp_hw/ife_csid_hw/cam_ife_csid_lite880.h#L262-L292)，CSID TOP 位 1、18、19、20 分别报告传感器切换、投票撤销、投票过晚和行缓冲冲突。记录 RX 的 EOT/SOT，微距出现 DL1 至 DL3 事件或 D-PHY 收到 C-PHY 标志时拒帧。未将这些定义移植到 CSIPHY。
+- BoardPolicy.h 区分全局读取、bank 配置、上下文、原生 TTBR 与 SMR/S2CR 路由写权限。预留和映射时要求相同的两条流槽位，发生变化则拒绝分配。模拟 bank 71 和槽位 16、17 不具有生产授权。参见 [Qualcomm 访问控制说明](https://www.qualcomm.com/content/dam/qcomm-martech/dm-assets/documents/an-introduction-to-access-control-on-qualcomm-snapdragon-platforms.pdf#page=10)。
+- Raw10.h 在每行有效区每隔 64 字节及行尾预置 16 字节标记。匹配目标的 DONE 到达且缓存同步后，若任何标记完整保留则拒帧。抽样可检出模拟空帧、漏行和末行截断，可能漏掉局部缺写或误拒恰好匹配标记的图像。
+- ProbeBlockers=0，PolicyBlockers=0x31，保持 offline。尚缺真实电源反馈与跨投票方独占服务、普通 CSIPHY 事件定义和本机 XPU 授权，未采集真机图像。

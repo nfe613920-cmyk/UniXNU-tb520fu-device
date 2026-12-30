@@ -16,6 +16,7 @@ struct Owner {
     virtual bool resources(unsigned mm, unsigned ldo) = 0;
     virtual bool physicalRail(bool on) = 0;
     virtual unsigned grantedBank() const = 0;
+    virtual bool routes(unsigned first,unsigned second) const = 0;
     virtual bool geometry(unsigned id1) = 0;
     virtual bool aggregate(unsigned mm0, const uint32_t minimum[5], uint32_t active[5], uint32_t idle[5]) = 0;
     virtual bool bankIrq(unsigned bank, bool install) = 0;
@@ -64,9 +65,9 @@ public:
     FrameDomain(Machine &bus, Owner &o) : m(bus), owner(o) {}
     FrameDomain(const FrameDomain &) = delete;
     FrameDomain &operator=(const FrameDomain &) = delete;
-    bool attach(unsigned bytes, Buffer &);
+    bool attach(Raw10 format, Buffer &);
     bool fault();
-    bool detach();
+    bool detach(Raw10 format, bool ownDone);
     bool pending() const { return claimed || tables.va; }
     unsigned capacity() const { return frame.bytes; }
     const void *data() const { return exposed ? frame.va : nullptr; }
@@ -84,7 +85,7 @@ class Hardware final : public Platform {
     unsigned count = 0, boundary = 0;
     uint32_t addr[6]{}, active[5]{}, idle[5]{};
     unsigned wmTarget=0;
-    bool outstanding = false;
+    bool outstanding = false, ownDone = false;
     bool votes = false, rail = false, waitingDischarge = false, poisoned = false;
     bool poll(unsigned a, unsigned mask, unsigned expected);
     bool change(unsigned a, unsigned mask, unsigned value);

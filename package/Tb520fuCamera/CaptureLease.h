@@ -9,6 +9,9 @@ struct RailSample {
     unsigned generation, sequence, ppid, consumers;
     bool allVotersPinned, foreignVote;
     RailState output;
+    // Independent physical interval including measurement uncertainty, in uV.
+    // Discharge still requires a qualified off indication from the provider.
+    unsigned lowUv, highUv;
 };
 struct RailAuthority {
     virtual unsigned acquire(unsigned ppid, unsigned consumers) = 0;
@@ -20,7 +23,9 @@ struct RailAuthority {
             s.sequence<=previous || s.ppid!=0x8c2 || s.consumers!=0x3f ||
             !s.allVotersPinned || s.foreignVote) return false;
         previous=s.sequence;
-        return s.output==(enabled ? RailState::regulated : RailState::discharged);
+        if (s.lowUv>s.highUv) return false;
+        if (!enabled) return s.output==RailState::discharged && s.highUv<880000;
+        return s.output==RailState::regulated && s.lowUv>=880000 && s.highUv<=912000;
     }
 protected:
     ~RailAuthority() = default;

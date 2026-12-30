@@ -27,8 +27,10 @@ unsigned Hardware::read32(unsigned a)
     unsigned value=m.get(a);
     // Capture the event before Controller acknowledges the W1C status.
     if (outstanding && a==0xaccb000+0x1228 && value!=~0u && (value&2)) {
-        if (m.get(0xaccb000+0x1478)==wmTarget) outstanding=false;
-        else poisoned=true; // retain DMA mappings until our own completion
+        if (m.get(0xaccb000+0x1478)==wmTarget) {
+            outstanding=false;
+            ownDone=true;
+        } else poisoned=true; // retain DMA mappings until our own completion
     }
     return value;
 }
@@ -36,9 +38,13 @@ void Hardware::write32(unsigned a, unsigned v)
 {
     if (!allowed(a)) { poisoned=true; return; }
     if (a==0xaccb000+0x1400 && (v&1)) {
+        // Mapping and PHY setup can outlive a good rail observation.
+        owner.receiverArmed(); // after reset and W1C, before starting the writer
+        if (!rail || !owner.physicalRail(true) || faulted()) {
+            poisoned=true;
+            return;
+        }
         outstanding=true;
-        // Only sample receiver latches after the reset and W1C sequence.
-        owner.receiverArmed();
     }
     m.put(a,v);
 }
@@ -380,7 +386,8 @@ bool Hardware::mapFrame(unsigned stride, unsigned height, unsigned bytes, Buffer
         height!=p->height() || bytes!=Raw10::mode(p->slot).bytes()) return false;
     b={0,0,lanes,settle};
     format=Raw10::mode(p->slot);
-    if (!dma.attach(bytes,b)) return false;
+    ownDone=false;
+    if (!dma.attach(format,b)) return false;
     wmTarget=unsigned(b.iova>>8);
     return true;
 }
@@ -398,8 +405,7 @@ bool Hardware::drain()
     // Revalidate before releasing a frame. Even on loss of physical feedback
     // the writers must be fenced and the domain retired.
     bool healthy=!rail || owner.physicalRail(true);
-    if (!dma.detach()) return false;
-    if (!healthy) dma.discard();
+    if (!dma.detach(format,ownDone && healthy && !poisoned)) return false;
     return healthy;
 }
 bool Hardware::stopFabric()

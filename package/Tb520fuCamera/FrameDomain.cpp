@@ -10,15 +10,17 @@ unsigned rd(void *c, unsigned off) { return static_cast<Machine *>(c)->get(base+
 void wr(void *c, unsigned off, unsigned v) { static_cast<Machine *>(c)->put(base+off,v); }
 }
 
-bool FrameDomain::attach(unsigned bytes, Buffer &b)
+bool FrameDomain::attach(Raw10 format, Buffer &b)
 {
+    unsigned bytes=format.bytes();
     if (pending() || frame.va || !bytes || bytes > 0x400000 || !m.lock(Shared::smmu)) return false;
     const sm8550_apps_smmu_io io{&m,rd,wr};
     bool ok = false;
     do {
         unsigned layout=m.get(base+0x24);
         BankWindow window(m,layout,owner.grantedBank());
-        if (!owner.geometry(layout) || !window.pick(d)) break;
+        if (!owner.geometry(layout) || !window.pick(d) || d.count!=2 ||
+            !owner.routes(d.slots[0],d.slots[1])) break;
         constexpr unsigned widths[] = {32,36,40,42,44,48};
         unsigned code = (d.id2>>4)&15;
         if (code >= 6) break;
@@ -32,6 +34,7 @@ bool FrameDomain::attach(unsigned bytes, Buffer &b)
         // the remaining mapped page. Seed the tail before cache clean.
         if (frame.bytes<length) break;
         payload=bytes;
+        if (!format.markers(frame.va,true)) break;
         for (unsigned i=payload;i<length;++i)
             static_cast<uint8_t *>(frame.va)[i]=uint8_t(i^0xa5);
         m.sync(frame,false);
@@ -121,7 +124,7 @@ bool FrameDomain::retire()
     return true;
 }
 
-bool FrameDomain::detach()
+bool FrameDomain::detach(Raw10 format, bool ownDone)
 {
     if (!pending()) return true;
     if (!owner.fenceWriters() || !m.lock(Shared::smmu)) return false;
@@ -136,8 +139,9 @@ bool FrameDomain::detach()
     m.sync(frame,true);
     for (unsigned i=payload;i<((payload+4095)&~4095u);++i)
         if (static_cast<uint8_t *>(frame.va)[i]!=uint8_t(i^0xa5)) { bad=true; break; }
-    exposed = !bad;
-    if (bad) discard();
+    if (ownDone && !bad && !format.markers(frame.va,false)) bad=true;
+    exposed = ownDone && !bad;
+    if (!exposed) discard();
     return !bad;
 }
 

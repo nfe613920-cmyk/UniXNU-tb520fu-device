@@ -15,6 +15,7 @@ struct Grant {
     unsigned mmAddress=0, ldoAddress=0, layout=0;
     RailAuthority *authority=nullptr;
     unsigned railLease=0, sampleSequence=0;
+    unsigned slot0=~0u, slot1=~0u;
 };
 
 // Synchronous service callbacks, never called in interrupt context. Visible
@@ -51,6 +52,10 @@ public:
     bool physicalRail(bool on) final {
         return token && !probe && grant.authority && grant.railLease &&
                grant.authority->physical(grant.railLease,on,grant.sampleSequence);
+    }
+    bool routes(unsigned first,unsigned second) const final {
+        return token && !probe && first<128 && second<128 && first!=second &&
+               first==grant.slot0 && second==grant.slot1;
     }
     bool geometry(unsigned id1) final {
         return token && !probe && id1 && id1==grant.layout;

@@ -253,6 +253,7 @@ bool Controller::receiver(const Profile &v, bool arm)
     f.put(0x1434, 1);
     f.put(0x1460, 0);
     f.put(0x1400, 1);
+    if (f.get(0x1400)!=1) return false;
     constexpr unsigned masks[] = {0x80,0x90,0xa0,0xf0};
     for (unsigned a : masks) f.put(a, ~0u);
     f.put(0x18, 0x100010);

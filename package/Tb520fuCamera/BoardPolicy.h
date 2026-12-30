@@ -21,6 +21,9 @@ public:
     struct {
         unsigned id1, context, sid0, sid1;
         bool apssContextRW, ttbr0RW64, ttbr1RW64;
+        // A stage-1 context grant alone does not cover global routing.
+        bool globalRead, bankConfigRW, routeRW;
+        unsigned slot0, slot1;
     } acl{};
     unsigned bank=~0u, unavailable=0;
     unsigned phyError[11]{}, phyBenign[11]{};
@@ -31,7 +34,8 @@ public:
                bank>=5 && bank<96 && bank+8<banks && bank>=((acl.id1>>16)&255) &&
                acl.context==0x15000000+(pages+bank)*4096 &&
                acl.sid0==0x800 && acl.sid1==0x820 && acl.apssContextRW &&
-               acl.ttbr0RW64 && acl.ttbr1RW64;
+               acl.ttbr0RW64 && acl.ttbr1RW64 && acl.globalRead && acl.bankConfigRW &&
+               acl.routeRW && acl.slot0<128 && acl.slot1<128 && acl.slot0!=acl.slot1;
     }
     bool decoderReady() const {
         unsigned known=0;
@@ -65,7 +69,7 @@ public:
         BoardPolicy p;
         p.unavailable=blocked;
         p.ldo={0x400a0,&authority};
-        p.acl={0x60000050,0x150c7000,0x800,0x820,true,true,true};
+        p.acl={0x60000050,0x150c7000,0x800,0x820,true,true,true,true,true,true,16,17};
         p.phyVerified=true;
         p.bank=grantedBank;
         p.phyError[0]=mask;

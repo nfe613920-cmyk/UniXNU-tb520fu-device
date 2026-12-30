@@ -49,3 +49,20 @@ check(base == cells(dt, smmu, "reg")[:1] and span == [0x80000], "IORT geometry")
 check(count == [96] and len(interrupts) == 96 and
       interrupts == [spi+32 for spi in cells(dt, smmu, "interrupts")[4::3]], "IORT IRQ mismatch")
 print("ZUXOS AOP names, devcfg nodes and 96 IORT IRQs verified. No rail or XPU grants inferred.")
+
+# Catalogue only the channels actually described by this lapis DT.
+def children(path):
+    return subprocess.check_output(["fdtget", "-l", dt, path], text=True).split()
+
+
+adc = "/soc/qcom,spmi@c42d000/qcom,pmk8550@0/vadc@9000"
+channels = {name: cells(dt, adc + "/" + name, "reg")[0] for name in children(adc)}
+check(len(channels) == 34 and {k: v for k, v in channels.items() if v >> 8 == 8} ==
+      {"pm8550ve_die_temp": 0x803}, "Review PM8550VE ADC feedback sources")
+glink = "/soc/qcom,pmic_glink_log"
+check(set(children(glink + "/qcom,glink-adc")) ==
+      {f"smb1396_{i}_{name}" for i in (1, 2) for name in ("iin", "ichg", "die_temp")},
+      "Review GLINK ADC channels")
+check(children(glink + "/qcom,pmic_glink_debug/spmi@0") == ["qcom,pm8550b-debug@7"],
+      "Review GLINK debug bus")
+print("34 VADC and 6 GLINK channels checked. SID 8 exposes die temperature, no named LDOI2 monitor.")
