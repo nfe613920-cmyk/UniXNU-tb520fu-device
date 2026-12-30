@@ -62,11 +62,13 @@ class FrameDomain {
     bool checkSlots = false, claimed = false, programmed = false, irq = false, exposed = false;
     bool authorized();
     bool routesIntact();
+    bool isolatedLocked();
     bool retire();
 public:
     FrameDomain(Machine &bus, Owner &o) : m(bus), owner(o) {}
     FrameDomain(const FrameDomain &) = delete;
     FrameDomain &operator=(const FrameDomain &) = delete;
+    bool readyToWrite();
     bool attach(Raw10 format, Buffer &);
     bool fault();
     bool detach(Raw10 format, bool ownDone);
@@ -96,6 +98,9 @@ class Hardware final : public Platform {
     bool source(unsigned offset, unsigned value);
     bool gate(unsigned offset);
     bool pll();
+    unsigned savedMode=0, savedMv=0;
+    bool restoreRail=false;
+    bool railSettingsLocked(bool restore);
     bool setRail(bool on);
     bool sendLocked(const unsigned *, const unsigned *, unsigned n);
     unsigned pendingRead=0, savedWait=0;

@@ -192,7 +192,8 @@ bool Controller::receiver(const Profile &v, bool arm)
             f.put(0x200, 0);
             f.put(0x500, 0);
             if (!poll(ife+0x1400, 1, 0)) return false;
-            lateFault = completed && (hw.faulted() || f.get(0x1264) ||
+            lateFault = completed && (hw.faulted() || (f.get(0x1228)&busErrors) ||
+                                      f.get(0x1270) || f.get(0x1264) ||
                                       f.get(0x1268) || (f.get(0xec) & 16));
             writing = false;
         }
@@ -286,7 +287,8 @@ Result Controller::waitFrame()
     bool sof = false, eof = false, done = false;
     for (unsigned i = 0; i < 500; ++i) {
         const unsigned rdi = f.get(0xec), bus = f.get(0x1228);
-        if (hw.faulted() || f.get(0x1264) || f.get(0x1268)) return Result::fault;
+        if (hw.faulted() || (bus&busErrors) || f.get(0x1270) ||
+            f.get(0x1264) || f.get(0x1268)) return Result::fault;
         if (rdi & 16) {
             if (sof) return Result::fault;
             sof = true;

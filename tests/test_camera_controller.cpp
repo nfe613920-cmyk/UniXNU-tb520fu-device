@@ -8,7 +8,7 @@ using namespace lapis_camera;
 
 enum Failure { none, busy, powered, gdsc, fabricOff, qch, cciReset, noPmic, rootStuck,
                gateOff, noRoute, noMap, shortMap, unaligned, wrap, belowPool, abovePool, noTiming, wrongTiming, lanes,
-               foreignPhy, badEnable, csidReset, stale, noSof, noEof, noDone, overflow, iommu, wrongTarget, wrongWidth, wrongHeight, lateError, stuckEnable, drainFail, releaseFail };
+               foreignPhy, badEnable, csidReset, stale, noSof, noEof, noDone, overflow, iommu, wrongTarget, wrongWidth, wrongHeight, badSize, badCcif, constraint, sizeLatch, lateError, lateSize, stuckEnable, drainFail, releaseFail };
 
 struct Sim final : Platform {
     static constexpr unsigned titan = 0xadf32bc, f = 0xaccb000, q = 0xac1305c;
@@ -135,6 +135,7 @@ struct Sim final : Platform {
         if (a==f+0x1220) regs[f+0x1228]=fail==stale ? 2 : regs[f+0x1228]&~v;
         if (a==f+0x1400) {
             dma = v;
+            if (!dma && fail==lateSize) regs[f+0x1270]=1;
             if (!dma && fail==lateError) regs[f+0x1264]=1;
             if (dma) {
                 assert(mapped && regs[f+0x1404]==0x0a345678 && regs[f+0x500]==0x802b2240);
@@ -168,6 +169,10 @@ struct Sim final : Platform {
         if (fail==wrongWidth) regs[f+0x588]--;
         if (fail==wrongHeight) regs[f+0x588]+=1<<16;
         if (fail!=noDone) regs[f+0x1228]=2;
+        if (fail==badSize) regs[f+0x1228]|=1u<<31;
+        if (fail==badCcif) regs[f+0x1228]|=1u<<30;
+        if (fail==constraint) regs[f+0x1228]|=1u<<28;
+        if (fail==sizeLatch) regs[f+0x1270]=1;
     }
 };
 

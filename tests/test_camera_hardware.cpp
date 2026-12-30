@@ -13,7 +13,7 @@ namespace {
 constexpr unsigned sm=0x15000000, cc=0xade0000, rsc=0x17a20000, tcs=rsc+0xd00;
 constexpr unsigned own=tcs+1344, cb=sm+(128+71)*4096, ife=0xaccb000;
 enum Failure { good, privacy, window, db, missingLock, busyTcs, pllTimeout, sourceTimeout,
-               noSupply, noTiming, conflict, noFrame, noIrq, failedRoute, fence, timeout, stolen, releaseBusy, badRoot, badAsid, overrun, wrongDone, layoutDrift, noPixels, shortRow, skippedRow, slotDrift, preArmDrift, fault };
+               noSupply, noTiming, conflict, noFrame, noIrq, failedRoute, fence, timeout, stolen, releaseBusy, badRoot, badAsid, overrun, wrongDone, layoutDrift, noPixels, shortRow, skippedRow, slotDrift, preArmDrift, aliasSid, aliasBank, policyDrift, invalidMode, invalidMv, busConstraint, fault };
 
 enum Mode { attachFail, pass, shared, reject, hidden, badVote, irqFault, rxFault, deny, wedged, maskFail, lateIrq, missingDone, lost };
 Mode mode=pass;
@@ -75,7 +75,8 @@ struct ModelBus final : Machine, Owner, RailAuthority {
     std::map<unsigned,unsigned> regs;
     bool integrated=false, mappedReceiver=false;
     unsigned mm0=0, reads=0, writes=0, altered=0, response=0;
-    unsigned vrm=0, railReads=0;
+    unsigned vrm=0, railReads=0, modeVote=4, mvVote=904, restores=0;
+    bool driftVote=false, restoreFail=false;
     bool noReply=false, incomplete=false, lateRead=false;
     unsigned slot, port, opened=0, allocations=0, polls=0, shared=0, releases=0, enables=0;
     bool held=false, irqOn=false, dataReady=false, tablesReady=false, cpu=false;
@@ -226,6 +227,12 @@ struct ModelBus final : Machine, Owner, RailAuthority {
             assert(locked && !shared && (regs[tcs]&4));
             if (regs[own+0x34]==0x108) {
                 assert(regs[own+0x2c]==1 && regs[own+0x20]==1);
+                if (regs[own+0x38]==0x400a0 || regs[own+0x38]==0x400a8) {
+                    regs[own+0x44]=regs[own+0x38]==0x400a0 ? mvVote : modeVote;
+                    regs[own+0x40]=0x10100;
+                    regs[tcs+4]|=4;
+                    return;
+                }
                 if (regs[own+0x38]==0x400a4) {
                     ++railReads;
                     regs[own+0x44]=vrm;
@@ -251,7 +258,19 @@ struct ModelBus final : Machine, Owner, RailAuthority {
             if (regs[own+0x38]==0x50060) mm0=regs[own+0x54];
             regs[tcs+4]=4;
             for (unsigned i=0;i<3;++i) regs[own+0x40+24*i]=0x10100;
-            if (regs[own+0x38]==0x400a8) { vrm=regs[own+0x6c]; powered=true; }
+            if (regs[own+0x38]==0x400a8) {
+                assert(regs[own+0x50]==0x400a0);
+                if (regs[own+0x2c]==7) {
+                    assert(regs[own+0x68]==0x400a4 && regs[own+0x6c]==1);
+                    vrm=1; powered=true;
+                } else {
+                    assert(!vrm && regs[own+0x2c]==3);
+                    ++restores;
+                    if (restoreFail) return;
+                }
+                modeVote=regs[own+0x3c];
+                mvVote=regs[own+0x54];
+            }
             if (regs[own+0x38]==0x400a4 && !regs[own+0x3c]) { vrm=0; powered=false; ++releases; }
         }
         if (a==cc+4) regs[cc]=(regs[cc]&~0x80000000u)|
@@ -269,6 +288,10 @@ struct ModelBus final : Machine, Owner, RailAuthority {
                 regs[a+4]=mode==deny ? 2 : mode==wedged ? 1 : 0;
                 fenced=!regs[a+4];
             }
+        }
+        if (a==ife+0x1434 && fail==aliasSid) {
+            regs[sm+0x810]=0x80200800;
+            regs[sm+0xc10]=12;
         }
         if (a==ife+0x1434 && fail==preArmDrift) regs[sm+0xc44]=69;
         if (a==ife+16) regs[ife+0x7c]=1;
@@ -307,6 +330,7 @@ struct ModelBus final : Machine, Owner, RailAuthority {
                 memset(frame+y*pitch,123,n);
             }
         }
+        if (driftVote) mvVote=896;
         if (fail==overrun) frame[slot==2 ? 2400000 : 4118528]^=1;
         regs[ife+0x1478]=fail==wrongDone ? 0x2100 : 0x2000;
         regs[ife+0x588]=slot==2 ? (1200u<<16)+1600 : (1560u<<16)+2104;
@@ -314,6 +338,12 @@ struct ModelBus final : Machine, Owner, RailAuthority {
         regs[ife+0x1228]=mode==missingDone ? 0 : 2;
         if (current && mode==irqFault) handler(context);
         if (fail==releaseBusy) regs[own+0x28]=0;
+        if (fail==busConstraint) regs[ife+0x1228]|=1u<<28;
+        if (fail==aliasBank) {
+            regs[sm+0x810]=0x80001940;
+            regs[sm+0xc10]=71;
+        }
+        if (fail==policyDrift) regs[sm]=0;
         if (fail==layoutDrift) regs[sm+0x24]=0x50000030;
         if (fail==fault) regs[cb+0x58]=2;
         if (fail==stolen) regs[sm+0xc40]=69;
@@ -657,11 +687,12 @@ static void boardChecks()
     s.dismiss(s.cookie,8);
     assert(b.regs[first]==0xff010203 && b.regs[first+4]==0x12345678);
     s.release(s.cookie);
-    for (unsigned i=0;i<3;++i) for (unsigned j=0;j<13;++j) {
+    for (unsigned i=0;i<3;++i) for (unsigned j=0;j<17;++j) {
         unsigned phy=(i==0 ? 0xacec000 : i==1 ? 0xace4000 : 0xace6000);
         const unsigned a[]={ife+0x9c,ife+0xec,ife+0x1264,ife+0x1268,phy+0x10b0,ife+0x9c,ife+0x9c,ife+0x9c,ife+0xec,
-                            ife+0x7c,ife+0x7c,ife+0x7c,ife+0x7c};
-        const unsigned v[]={1<<19,1<<14,1,1,2,0x7c000,1<<20,1u<<31,1u<<31,2,1<<18,1<<19,1<<20};
+                            ife+0x7c,ife+0x7c,ife+0x7c,ife+0x7c,ife+0x1228,ife+0x1228,ife+0x1228,ife+0x1270};
+        const unsigned v[]={1<<19,1<<14,1,1,2,0x7c000,1<<20,1u<<31,1u<<31,2,1<<18,1<<19,1<<20,
+                            0x80000002,0x40000002,0x10000002,1};
         assert(s.reserve(s.cookie,i,g) && s.present(s.cookie,10,dot,16));
         assert(g.settle==(i==2 ? 20 : 26) && g.lanes==(i==2 ? 0x81 : 0xd5));
         b.regs[ife+0xec]=24;
@@ -671,7 +702,9 @@ static void boardChecks()
         assert(s.receiverFault(s.cookie,i) && board.errors().slot==i);
         const auto &err=board.errors();
         assert(err.laneSot==(i==2 ? 1u : 15u) && err.laneEot==err.laneSot);
-        if (j>=9) assert(err.topErrors==v[j]);
+        if (j>=9 && j<13) assert(err.topErrors==v[j]);
+        if (j>=13 && j<16) assert(err.busStatus==v[j]);
+        if (j==16) assert(err.imageSizeViolation==1);
         if (j==0) assert(err.crc && !err.ecc);
         if (j==4) assert(err.errorPhy[0]==2 && !err.unknownPhy[0]);
         if (j==5) assert(err.laneOverflow==15 && err.eccWarning);
@@ -680,6 +713,21 @@ static void boardChecks()
         if (j==8) assert(err.unknownRdi);
         b.regs[a[j]]=0;
         assert(s.receiverFault(s.cookie,i));
+        s.dismiss(s.cookie,10);
+        s.release(s.cookie);
+    }
+    // Enumerate the low byte of all 11 status words. The sole synthetic
+    // error is bit 1 of word 0. An enabled event alone is never benign.
+    for (unsigned word=0;word<11;++word) for (unsigned bit=1;bit<256;bit<<=1) {
+        unsigned address=0xacec000+0x10b0+4*word;
+        assert(s.reserve(s.cookie,0,g) && s.present(s.cookie,10,dot,16));
+        b.regs[address]=bit;
+        assert(s.receiverFault(s.cookie,0));
+        bool known=word==0 && bit==2;
+        assert(board.errors().errorPhy[word]==(known ? bit : 0));
+        assert(board.errors().unknownPhy[word]==(known ? 0 : bit));
+        assert(!board.errors().benignPhy[word]);
+        b.regs[address]=0;
         s.dismiss(s.cookie,10);
         s.release(s.cookie);
     }
@@ -711,7 +759,7 @@ static void boardChecks()
     // together. Probe has no PHY or bank authorization even in this model.
     constexpr unsigned baseline=0x60004040;
     b.regs[ife+0x9c]=0;
-    for (unsigned i=0;i<3;++i) for (unsigned step=0;step<9;++step) {
+    for (unsigned i=0;i<3;++i) for (unsigned step=0;step<11;++step) {
         bool probing=step==0;
         auto policy=probing ? BoardPolicy::platform() : BoardPolicy::model(b);
         if (step==1) policy.phyBenign[10]=0x40; // synthetic classification only
@@ -722,6 +770,8 @@ static void boardChecks()
         b.loseOnDone=step==6;
         b.loseBeforeStart=step==7;
         b.denyRollback=step==8;
+        bus.driftVote=step==9;
+        bus.restoreFail=step==10;
         bus.mm0=baseline;
         bus.integrated=bus.held=true;
         b.mappedReceiver=false;
@@ -766,6 +816,15 @@ static void boardChecks()
                 assert(concrete.errors().unknownPhy[10]==0x40);
                 b.regs[status]=0;
             }
+            if (step==9 || step==10) {
+                assert(result==Result::cleanup && !bus.vrm && b.heldRail && bus.releases==1);
+                assert(sensor.stop()==Result::cleanup && bus.releases==1 && !hw.data());
+                if (step==9) {
+                    assert(!bus.restores && bus.mvVote==896);
+                    bus.mvVote=880;
+                }
+                bus.restoreFail=false;
+            }
             if (step==8) {
                 assert(result==Result::cleanup && bus.vrm && bus.powered && b.heldRail && !bus.releases);
                 assert(sensor.stop()==Result::cleanup && !bus.releases && !hw.data());
@@ -793,7 +852,8 @@ static void boardChecks()
         }
         assert(!bus.allocations && !b.opened && !bus.opened && !bus.irqOn && bus.mm0==baseline);
         assert(!bus.vrm && !b.heldRail && !hw.data());
-        assert(probing || (bus.railReads==4 && bus.releases==1));
+        assert(probing || (bus.railReads>=5 && bus.releases==1 && bus.restores));
+        assert(bus.modeVote==4 && bus.mvVote==904);
         b.low=b.loseBeforeStart=false;
         LapisDisplayWriter resumed;
         assert(resumed);
@@ -869,7 +929,7 @@ static void boardChecks()
     puts("Six-PHY exclusion, physical rail failure/retry, bank filtering and three RAW10 pixel ramps passed");
     puts("MM0 zero/max, stale IRQ, missing or changing votes, rollback retry and LDOI2 veto passed");
     puts("Integrated three probes and three RAW10 frames, unknown PHY veto, RPMh retry and GOP release passed");
-    printf("Board services: GOP readback, edge timeout/wrap, votes, bank exclusion and 46 receiver faults passed\n");
+    printf("Board services: GOP readback, edge timeout/wrap, votes, bank exclusion and 58 receiver faults and 88 PHY bit injections passed\n");
 }
 int main()
 {
@@ -878,6 +938,8 @@ int main()
         Hardware hw(bus,bus);
         Board board(hw);
         Sensor sensor(board);
+        if (i==invalidMode) bus.modeVote=8;
+        if (i==invalidMv) bus.mvVote=920;
         if (i==slotDrift) bus.regs[sm+0x840]=0x80001940;
         auto result=sensor.capture(slot);
         if (i==good) {
@@ -892,6 +954,17 @@ int main()
             assert(bus.releases==2 && bus.enables==2 && hw.data());
         } else {
             assert(result!=Result::ok && !hw.data());
+            if (i==invalidMode || i==invalidMv)
+                assert(!bus.polls && !bus.vrm && !bus.releases && !bus.restores);
+            if (i==busConstraint) assert(bus.polls && bus.cpu && !bus.allocations);
+            if (i==aliasSid || i==aliasBank || i==policyDrift) {
+                assert(result==Result::cleanup && bus.allocations==2 && !bus.cpu);
+                assert(sensor.stop()==Result::cleanup);
+                if (i==aliasSid) assert(!bus.polls && bus.regs[sm+0x810]==0x80200800);
+                if (i==aliasBank) assert(bus.polls && bus.regs[sm+0xc10]==71);
+                bus.regs[sm+0x810]=0;
+                bus.regs[sm]=1<<10;
+            }
             if (i==preArmDrift) {
                 assert(!bus.polls && result==Result::cleanup && bus.allocations==2 &&
                        bus.regs[sm+0xc44]==69 && !bus.regs[ife+0x1400]);

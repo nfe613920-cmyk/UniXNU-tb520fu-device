@@ -4,6 +4,7 @@ import ctypes
 import hashlib
 from pathlib import Path
 import struct
+import sys
 
 
 def check(condition, message):
@@ -11,11 +12,10 @@ def check(condition, message):
         raise SystemExit(message)
 
 
-def modules():
+def modules(path, digest):
     result = {}
-    image = Path("build/PixelOS-1128/vendor_boot.img").read_bytes()
-    check(hashlib.sha256(image).hexdigest() ==
-          "f5ae604b0d21ad2b9c99f83018add5c394c6053237fc34393366972698ec7944", "Unknown vendor_boot")
+    image = Path(path).read_bytes()
+    check(hashlib.sha256(image).hexdigest() == digest, "Unknown vendor_boot")
     pos = 4096
     end = pos + struct.unpack_from("<I", image, 24)[0]
     lz = ctypes.CDLL("liblz4.so.1").LZ4_decompress_safe
@@ -46,10 +46,19 @@ def modules():
     raise SystemExit("Missing SMMU, RPMh or NoC module")
 
 
-images = modules()
+images = modules("build/PixelOS-1128/vendor_boot.img",
+                 "f5ae604b0d21ad2b9c99f83018add5c394c6053237fc34393366972698ec7944")
+if len(sys.argv) == 2:
+    zux = modules(sys.argv[1], "a1a498b554849f02deec15fb5db4dd93af4d02c9d2950ab3cba9931f708bfe70")
+    for name in (b"arm_smmu.ko", b"rpmh-regulator.ko"):
+        check(images[name] == zux[name], "Different ZUXOS driver: " + name.decode())
+    print("PixelOS and ZUXOS arm_smmu and rpmh-regulator are byte-identical.")
 rpmh = images[b"rpmh-regulator.ko"]
 check(hashlib.sha256(rpmh).hexdigest() ==
       "44185cad5ccbf4bec67e6da43526d7751841e0f04844805562f52fe57cbbd68e", "Unexpected RPMh")
+# get_voltage and get_mode also load driver state, not a physical monitor.
+check(struct.unpack_from("<I", rpmh, 0x1398+0x2048)[0] == 0xb9415408 and
+      struct.unpack_from("<I", rpmh, 0x1398+0x231c)[0] == 0xb9816809, "VRM cached settings")
 # rpmh_regulator_is_enabled after rdev_get_drvdata: LDR W8,[X0,#0x158], CMP, CSET.
 check(struct.unpack_from("<3I", rpmh, 0x1398+0x21c8) ==
       (0xb9415808, 0x7100011f, 0x1a9f07e0), "Regulator cache access")

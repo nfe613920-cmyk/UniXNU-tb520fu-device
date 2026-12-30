@@ -25,6 +25,10 @@ unsigned Hardware::read32(unsigned a)
 {
     if (!allowed(a)) { poisoned=true; return ~0u; }
     unsigned value=m.get(a);
+    if (a==0xaccb000+0x1228 && (value&busErrors)) {
+        owner.receiverError(); // latch diagnostics before shutdown
+        poisoned=true;
+    }
     // Capture the event before Controller acknowledges the W1C status.
     if (outstanding && a==0xaccb000+0x1228 && value!=~0u && (value&2)) {
         if (m.get(0xaccb000+0x1478)==wmTarget) {
@@ -40,7 +44,7 @@ void Hardware::write32(unsigned a, unsigned v)
     if (a==0xaccb000+0x1400 && (v&1)) {
         // Mapping and PHY setup can outlive a good rail observation.
         owner.receiverArmed(); // after reset and W1C, before starting the writer
-        if (!rail || !owner.physicalRail(true) || faulted()) {
+        if (!rail || !owner.physicalRail(true) || faulted() || !dma.readyToWrite()) {
             poisoned=true;
             return;
         }
@@ -114,9 +118,32 @@ bool Hardware::restore(unsigned limit)
     return true;
 }
 
+// APSS VRM fields only. Never infer voltage or discharge from vote data.
+// The caller pins the cross-voter lease and holds TCS2 throughout.
+bool Hardware::railSettingsLocked(bool restore)
+{
+    const unsigned a[]={addr[5]+8,addr[5]}, saved[]={savedMode,savedMv};
+    unsigned mode,mv,again,v;
+    if (!readLocked(a[0],mode) || !readLocked(a[1],mv) ||
+        !readLocked(a[0],again) || !readLocked(a[1],v) || mode!=again || mv!=v)
+        return false;
+    if (!restore) {
+        // PMIC5 LDO LPM/HPM and the board voltage range, or no vote.
+        if ((mode && mode!=4 && mode!=7) || (mv && (mv<880 || mv>912))) return false;
+        savedMode=mode;
+        savedMv=mv;
+        return true;
+    }
+    if (mode==savedMode && mv==savedMv) return true;
+    // A partial transaction may leave one original field in place.
+    if ((mode!=7 && mode!=savedMode) || (mv!=880 && mv!=savedMv)) return false;
+    return sendLocked(a,saved,2) && readLocked(a[0],again) && again==savedMode &&
+           readLocked(a[1],v) && v==savedMv;
+}
+
 bool Hardware::setRail(bool on)
 {
-    // Once the APSS vote is confirmed off, retries must only observe
+    // Once the APSS enable and settings are restored, retries only observe
     // discharge. Do not repeat the disable or overwrite a newer vote.
     if (waitingDischarge) {
         if (on || !owner.physicalRail(false)) return false;
@@ -128,10 +155,20 @@ bool Hardware::setRail(bool on)
     unsigned check;
     bool ok=false;
     // Recheck immediately before enabling. Never undo another client's vote.
-    if (owner.ownsRailVote(addr[5]) && (!on || (readLocked(a[2],check) && !check))) {
-        rail=true; // a timed-out request may have reached the VRM
-        ok=(on ? sendLocked(a,v,3) : sendLocked(a+2,v+2,1)) &&
-           readLocked(a[2],check) && check==unsigned(on);
+    if (owner.ownsRailVote(addr[5])) {
+        if (on && !rail && railSettingsLocked(false) && readLocked(a[2],check) && !check) {
+            rail=true; // a timed-out request may have reached the VRM
+            unsigned mode,mv;
+            ok=sendLocked(a,v,3) && readLocked(a[2],check) && check==1 &&
+               readLocked(a[0],mode) && mode==7 && readLocked(a[1],mv) && mv==880;
+        } else if (!on && rail) {
+            if (!restoreRail)
+                restoreRail=sendLocked(a+2,v+2,1) && readLocked(a[2],check) && !check;
+            if (restoreRail && readLocked(a[2],check) && !check && railSettingsLocked(true)) {
+                restoreRail=false;
+                ok=true;
+            }
+        }
     }
     m.unlock(Shared::rpmh);
     // The provider owns settling and discharge timeouts outside TCS2.

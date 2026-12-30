@@ -136,7 +136,8 @@ bool ServiceOwner::fenceWriters()
         // Read only while CAMNOC is live. WM disable alone is not a fence.
         if ((bus.get(ife+0x1400)&1) || bus.get(ife+0x204) || bus.get(ife+0x500) ||
             (bus.get(cpas+0x60)&3)!=1) return false;
-        failed |= bus.get(ife+0x1264)!=0 || bus.get(ife+0x1268)!=0 ||
+        failed |= (bus.get(ife+0x1228)&busErrors) || bus.get(ife+0x1270) ||
+                  bus.get(ife+0x1264)!=0 || bus.get(ife+0x1268)!=0 ||
                   (bus.get(ife+0xec)&16)!=0;
         receiverError();
         stopping=true;

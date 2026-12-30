@@ -218,6 +218,9 @@ bool BoardServices::inspect(unsigned index)
     report.unexpectedLanes=(report.laneEot|report.laneSot)&(index==2 ? 14u : 0u);
     report.fault |= report.topErrors || report.unexpectedLanes || (report.rx & (1u<<10));
     report.rdi |= m.get(ife+0xec);
+    report.busStatus |= m.get(ife+0x1228);
+    report.imageSizeViolation |= m.get(ife+0x1270);
+    report.fault |= (report.busStatus&busErrors) || report.imageSizeViolation;
     report.violation |= m.get(ife+0x1264);
     report.overflow |= m.get(ife+0x1268);
     constexpr unsigned rxErrors=0x03fff800u; // bits 11..25 incl ECC warning

@@ -3,6 +3,7 @@
 from pathlib import Path
 from hashlib import sha256
 import struct
+import sys
 
 
 def verify(path, digest):
@@ -61,7 +62,9 @@ fields(0x32320, {0x20: 0x510, 0xa8: 0x580, 0xac: 0x584, 0xb4: 0x588,
                  0x15c: 1, 0x160: 15, 0x194: 3, 0x1fc: 16, 0x200: 8})
 fields(0x31f10, {0xa0: 12, 0xa4: 16, 0xac: 15, 0xb8: 31, 0xc0: 22,
                  0xc8: 16, 0x26c: 16, 0x270: 0xffff, 0x278: 12, 0x27c: 3})
-fields(0x59598, {0x88: 0x1400, 0x8c: 0x1404, 0x90: 0x1408, 0x94: 0x140c,
+fields(0x3a5f8, {0: 0xd0000000, 4: 0})
+fields(0x59520, {0: 0x1218, 4: 0x1220, 8: 0x1228})
+fields(0x59598, {0x38: 0x1264, 0x3c: 0x1268, 0x40: 0x1270, 0x88: 0x1400, 0x8c: 0x1404, 0x90: 0x1408, 0x94: 0x140c,
                  0x9c: 0x1414, 0xa0: 0x1418, 0xb4: 0x1430, 0xb8: 0x1434,
                  0xcc: 0x1470, 0xe8: 0x1478})
 require(struct.unpack_from("<I", text, 0x154708)[0] == 0xb9402319 and
@@ -146,3 +149,18 @@ require(ocp_calls[0x488] == b"nvmem_cell_read" and
         ocp_calls[0x7a8] == ocp_calls[0x858] == b"regulator_notifier_call_chain",
         "PixelOS OCP event path")
 print("OCP log read and regulator notifications verified. No physical voltage inferred.")
+
+if len(sys.argv) == 2:
+    # Optional, extracted ZUXOS vendor_dlkm. Whole module hashes differ.
+    root = Path(sys.argv[1])
+    other = verify(str(root / "camera.ko"), "df9829fe5156410c276701b958b8afa5b602ec6d2abbba617f96cbf9203a4798")
+    for name in (b".text", b".rodata", b".rodata.str1.1", b".rela.text", b".rela.rodata", b".rela.data"):
+        require(section(ko, name) == section(other, name), "ZUXOS section " + name.decode())
+    # Cover the complete CSIPHY, bus and CSID tables. Exclude trailing build strings.
+    require(section(other, b".data")[:0x8fb00] == data[:0x8fb00], "ZUXOS camera register data")
+    for name in ("qti-ocp-notifier", "qcom-spmi-adc5-gen3", "pmic-glink-debug",
+                 "spmi-pmic-arb-debug", "smmu_proxy_dlkm", "qcom_iommu_debug"):
+        file = name + ".ko"
+        require((root / file).read_bytes() == (Path("build/tb520fu-dev/B165/dlkm/lib/modules") / file).read_bytes(),
+                "ZUXOS module " + name)
+    print("ZUXOS camera code and register tables match PixelOS, as do six power and IOMMU modules.")

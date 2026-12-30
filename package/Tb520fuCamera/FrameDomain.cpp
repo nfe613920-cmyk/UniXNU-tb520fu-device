@@ -81,6 +81,34 @@ bool FrameDomain::routesIntact()
     return true;
 }
 
+// Recheck the shared picker assumptions at the two DMA ownership boundaries.
+// A second masked match or a third master on our bank invalidates isolation
+// even when both dedicated SMRs still read back correctly.
+bool FrameDomain::isolatedLocked()
+{
+    if (!authorized() || rd(&m,0x20)!=d.id0 || rd(&m,0x28)!=d.id2 ||
+        (rd(&m,0)&0x401)!=0x400) return false;
+    for (unsigned i=0;i<(d.id0&255);++i) {
+        if (d.routed && (i==d.slots[0] || i==d.slots[1])) continue;
+        unsigned smr=rd(&m,0x800+4*i);
+        if (!(smr>>31)) continue;
+        unsigned route=rd(&m,0xc00+4*i);
+        if (route==~0u || (route&0x300ff)==d.bank) return false;
+        unsigned significant=0x7fff & ~(smr>>16);
+        for (unsigned j=0;j<d.count;++j)
+            if (!((smr^d.sids[j])&significant)) return false;
+    }
+    return true;
+}
+
+bool FrameDomain::readyToWrite()
+{
+    if (!claimed || !m.lock(Shared::smmu)) return false;
+    bool ok=isolatedLocked() && !fault();
+    m.unlock(Shared::smmu);
+    return ok;
+}
+
 bool FrameDomain::fault()
 {
     // Recheck before WM enable and during polling, not just on unroute.
@@ -93,7 +121,7 @@ bool FrameDomain::fault()
 bool FrameDomain::retire()
 {
     if (claimed) {
-        if (!authorized()) return false;
+        if (!isolatedLocked()) return false;
         if (d.routed) {
             if (!routesIntact()) return false;
             const sm8550_apps_smmu_io io{&m,rd,wr};

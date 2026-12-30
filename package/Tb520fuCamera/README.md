@@ -1,4 +1,4 @@
-# TB520FU 三摄控制（dev，B-177）
+# TB520FU 三摄控制（dev，B-178）
 
 开发验证内核已离线链接相机和只读 IOKit 登记服务。未在实机运行，没有开机探测、采集或应用预览。只支持 HA2437CC 上 Android 相机服务加载的这组三个模组。其他批次不要直接使用。
 
@@ -21,7 +21,7 @@
 从工作区根运行，选择新的输出目录。第一步需要 B165/dlkm/lib/modules/ 下的 camera.ko 和 qti-ocp-notifier.ko、本地 CamX、build/PixelOS-1128/vendor_boot.img 与 liblz4.so.1。后两步使用现有 dual 目录的 dev XNU 目标、编译记录和链接归档。
 
 ```bash
-out=build/tb520fu-dev/B177-check
+out=build/tb520fu-dev/B178-check
 bash work/tb520fu/tests/check_camera.sh "$out"
 python3 -B work/tb520fu/tests/build_camera_objects.py "$out"
 python3 -B work/tb520fu/tests/link_camera_kernel.py "$out"
@@ -127,3 +127,22 @@ B-174 的透传假设已由本节替代。对照同 SoC 的 [RDI 格式选择](h
 - qti-ocp-notifier.ko 在 0x488 读取 NVMEM，在 0x7a8 和 0x858 通知调压器。此故障记录无法证明 LDOI2 已放电。ZUXOS XBL 的 17 个 VADC 项只引用 SID 1 和 7。新增 ownsVote，在 TCS2 锁内非阻塞核验该代租约是否持续独占实际资源，丢失授权时不发关断票，保留租约和指示，等待清理重试。仅模型实现仲裁，仍缺真实反馈。
 - XBL 的 NAMEDNODE_Camera 有 16 项指向 Apps SMMU，设备地址宽度 36 位。首项 OutputBase 0x00200800 与 live.dtb 的 SID 0x800、掩码 0x20 对应。Controller.cpp 限制整个载荷落在设备树地址池 [0x100000, 2^36−0x100000) 内。FrameDomain.cpp 在 WM 启动前和轮询中检查两条 SMR/S2CR、上下文启用和故障状态。路由变化则拒绝写入，撤销前再次校验。IORT 不描述本机 bank 的 XPU 许可，模拟 bank 71 不用于生产。
 - 三路离线测试覆盖外部 PHY 占用、使能读回不符、禁用重试、越界地址、写入前路由变化和回滚时投票权丢失。ProbeBlockers=0，PolicyBlockers=0x31，保持 offline，未取得真机帧。
+
+## B-178　跨固件核对、供电回滚与帧错误处理（离线）
+
+- ZUXOS 1.5.10.186 的 super_8.img（SHA-256 ce37de5bbfbc6811413ed8354783a9ea0a5cdb6c9295e93da0836b0a3327afab）为 EROFS。与 PixelOS 比较，camera.ko 整体哈希不同，.text、相关重定位、只读数据及 .data 前 0x8fb00 字节一致，后部存在构建标识差异。两套普通 CSIPHY 处理代码相同，未获得独立错误位表。逐位模拟 11×8 个状态输入，测试中仅第 0 字位 1 被指定为模拟错误，其他位均按未知拒帧。
+- 两套 vendor_boot 的 rpmh-regulator.ko、arm_smmu.ko 逐字节一致。电压和模式查询使用缓存，分别读取 0x154 和 0x168 字段。Hardware.cpp 原先关闭 ENABLE 后留下 7 和 880 mV 两个请求。现在在已获独占的前提下两次读 MODE 和 VOLTAGE，检查稳定性，验证启用值，关闭后恢复并核对原票。代码仅接受 0、4、7 的模式值，模拟从模式 4、904 mV 恢复原票，实际 VRM 读回语义仍需验证。出现第三方值时保留资源等待清理，不覆盖外部投票。回滚不能替代物理放电证明。
+- FrameDomain.cpp 在 WM 启用前和退出时持锁检查 ID、全局使能、未匹配流故障策略及其他有效 SMR/S2CR。额外匹配相机 SID 的掩码条目和指向同一 bank 的其他流均拒绝。软件检查不授予 XPU 权限。
+- 依据 [SM8650 VFE bus v3 错误处理](https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8650/blob/oneplus/sm8650_v_15.0.0_oneplus12/vendor/qcom/opensource/camera-kernel/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/vfe17x/cam_vfe_bus_ver3.c#L2843-L2878) 及两套模块表，在 0x1228 检查位 31、30、28，分别对应图像大小、CCIF、约束违规，另查 0x1270。即使同时收到正确目标 DONE 也不交付错误帧。
+- ProbeBlockers=0，PolicyBlockers=0x31，仍缺真实反馈、跨投票方仲裁、普通 PHY 位定义与 XPU 许可。生产采集禁用，无真机结果。
+
+在根目录复核两套固件，提取时选择新的输出目录，保留原包。
+
+```bash
+fw=/mnt/e/TB520_ZUXOS_1.5.10.186_Tool/image
+dst=build/tb520fu-dev/B178/zux
+build/tb520fu-dev/B165/host/usr/bin/fsck.erofs --extract="$dst" "$fw/super_8.img"
+python3 -B work/tb520fu/tests/check_camera_phy.py "$dst/lib/modules"
+python3 -B work/tb520fu/tests/check_camera_smmu.py "$fw/vendor_boot.img"
+python3 -B work/tb520fu/tests/check_camera_firmware.py "$fw"
+```

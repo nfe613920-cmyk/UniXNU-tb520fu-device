@@ -4,6 +4,8 @@
 #include "Cci.h"
 
 namespace lapis_camera {
+// VFE-lite88x bus v3 status. WM0 completion can coincide with an error.
+constexpr unsigned busErrors=0xd0000000u; // image size, CCIF, constraint
 struct Buffer {
     uint64_t iova;
     unsigned capacity;
