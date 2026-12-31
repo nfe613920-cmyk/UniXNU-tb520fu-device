@@ -2,6 +2,7 @@
 """Offline development kernel link. Never repack or update the cached kernel."""
 import hashlib
 from pathlib import Path
+import re
 import runpy
 import shlex
 import shutil
@@ -62,6 +63,13 @@ if probe:
 replace = set(("NativeLegacyDisplay.late Macos27Services LapisVblank LapisRefresh Backlight Tb520fuAudio Tb520fuSensors "
                "Tb520fuOtg.late CdcXnu Wifi Tb520fuIrisVideo Tb710fuA750Driver Sm8550AppsSmmu "
                "ArmSmmu4K ArmSmmu4KProgram ArmSmmu4KContext QcomRpmh").split())
+isolated = sys.argv[2:] == ["--isolated"]
+if sys.argv[2:] and not (isolated and probe):
+    raise SystemExit("Only --isolated on a probe build is supported")
+if (out / "isolation").exists() != isolated:
+    raise SystemExit("Storage staging and --isolated must agree")
+if isolated:
+    replace.update(("NativeUfs.late", "NativeRamBlock.late"))
 archives = next(j.glob("*.link/*.linkarchives"))
 for arg in shlex.split(archives.read_text()):
     if not arg.startswith("-Wl,-force_load,"):
@@ -93,8 +101,23 @@ for sym in ("_lapis_probe_request", "___startup_SYSCTL_entry_sysctl__hw__tb520fu
             "___startup_SYSCTL_entry_sysctl__kern__tb520fu_camera_probe"):
     if (sym in all_symbols) != probe:
         raise SystemExit("Camera diagnostic link mismatch: "+sym)
+if isolated:
+    if not any("lapis_diag3Cow2io" in name for name in all_symbols):
+        raise SystemExit("Missing diagnostic RAM overlay")
+    if any("native_ufs_store_" in name for name in output("llvm-nm", "-ju", out / "NativeRamBlock.o")):
+        raise SystemExit("RAM driver still references persistent storage")
+    dis = "\n".join(output("llvm-objdump", "-d", "--no-show-raw-insn", kernel))
+    for fn in ("store_mode", "store_write", "store_write_cached", "store_sync", "log_write",
+               "export_write", "rpmb_scsi", "rpmb_info", "rpmb_transfer"):
+        value = "-0x1" if fn.startswith("rpmb") else "0x0"
+        if not re.search(r"<_native_ufs_" + fn + r">:\n[^\n]*\bmov\s+w0, #" + value +
+                         r"\s*;[^\n]*\n[^\n]*\bret\b", dis):
+            raise SystemExit("Unexpected UFS entry: " + fn)
+    print("COW linked, no RAM store references, nine UFS stubs verified")
 print("Probe diagnostic:", probe)
 if "arm64e" not in info or "NOUNDEFS" not in info or output("llvm-nm", "-ju", kernel):
     raise SystemExit("Invalid kernel link")
 print(info)
 print("SHA-256", hashlib.sha256(kernel.read_bytes()).hexdigest())
+if isolated:
+    (dest / "isolated.sha256").write_text(hashlib.sha256(kernel.read_bytes()).hexdigest()+"\n")
