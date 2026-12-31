@@ -13,7 +13,8 @@
 static uint32_t rd(const struct sm8550_apps_smmu_io *io, uint32_t o) {return io->read(io->context, o);}
 static void wr(const struct sm8550_apps_smmu_io *io, uint32_t o, uint32_t v) {io->write(io->context, o, v);}
 
-int sm8550_apps_smmu_pick(const struct sm8550_apps_smmu_io *io, const uint16_t *sids, unsigned count, struct sm8550_apps_smmu_domain *d)
+static int pick(const struct sm8550_apps_smmu_io *io, const uint16_t *sids, unsigned count,
+                struct sm8550_apps_smmu_domain *d, unsigned only, bool resume)
 {
     if (!io || !io->read || !io->write || !sids || !d || !count || count > SM8550_APPS_SMMU_MAX_STREAMS) return -EINVAL;
     for (unsigned i = 0; i < count; ++i) {
@@ -81,11 +82,12 @@ int sm8550_apps_smmu_pick(const struct sm8550_apps_smmu_io *io, const uint16_t *
             if (lapis_camera_reserved_bank && lapis_camera_reserved_bank() != ~0u && !lapis_camera_owns(i)) continue;
 #endif
         } else if (lapis_camera_owns(i)) continue;
-        if (used[i]) continue;
+        if ((only!=~0u && i!=only) || used[i]) continue;
         d->unused_banks++;
-        if (rd(io, 0x1000 + i * 4) || rd(io, 0x1800 + i * 4)) continue;
+        const unsigned cbar = rd(io, 0x1000 + i * 4);
+        if (cbar != (resume ? 0x1f300u : 0u) || rd(io, 0x1800 + i * 4) != (resume ? 1u : 0u)) continue;
         const unsigned cb = (pages + i) * 4096;
-        if ((rd(io, cb) & 1) || (rd(io, cb + 0x58) & 0xc00001feu)) continue;
+        if ((rd(io, cb) & (resume ? ~0u : 1u)) || (rd(io, cb + 0x58) & 0xc00001feu)) continue;
         bank = i;
         break;
     }
@@ -97,6 +99,19 @@ int sm8550_apps_smmu_pick(const struct sm8550_apps_smmu_io *io, const uint16_t *
     d->bank = bank; d->asid = asid; d->pages = pages; d->count = count;
     for (unsigned k = 0; k < count; ++k) d->sids[k] = sids[k];
     return 0;
+}
+
+int sm8550_apps_smmu_pick(const struct sm8550_apps_smmu_io *io, const uint16_t *sids, unsigned count, struct sm8550_apps_smmu_domain *d)
+{
+    return pick(io, sids, count, d, ~0u, false);
+}
+
+int sm8550_apps_smmu_pick_camera(const struct sm8550_apps_smmu_io *io, unsigned bank, bool resume,
+                                 struct sm8550_apps_smmu_domain *d)
+{
+    const uint16_t streams[] = {0x800, 0x820};
+    if (bank < 5 || bank >= 96) return -EINVAL;
+    return pick(io, streams, 2, d, bank, resume);
 }
 
 int sm8550_apps_smmu_route(const struct sm8550_apps_smmu_io *io, struct sm8550_apps_smmu_domain *d)

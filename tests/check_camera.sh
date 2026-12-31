@@ -34,6 +34,9 @@ for unit in "$kit"/ArmSmmu4K{,Context,Program}.c "$src"/../{Tb520fuIris/Sm8550Ap
     gcc -std=c11 "${flags[@]:1}" -c "$unit" -o "$obj"
     objects+=("$obj")
 done
+# The camera and Iris share the stream picker. Verify the non-camera path too.
+g++ "${flags[@]}" -I"$src/../Tb520fuIris" "$dev/tests/test_iris_smmu.cpp" "$out/Sm8550AppsSmmu.host.o" -o "$out/iris_smmu"
+"$out/iris_smmu"
 g++ "${flags[@]}" -I"$kit" "$dev/tests/test_camera_hardware.cpp" \
     "$src"/{Hardware,FrameDomain,Sensor,Controller,ServiceOwner,BoardServices}.cpp "${objects[@]}" -o "$out/camera_hardware"
 "$out/camera_hardware"

@@ -1,20 +1,28 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #pragma once
 #include "Hardware.h"
+#include "LapisSmmu.h"
 
 class IOMemoryMap;
 namespace lapis_camera {
 inline bool cameraTtbr(unsigned context, size_t off)
 {
-    return context && !(context & 4095) && context<=SM8550_APPS_SMMU_SIZE-4096 &&
+    return !(context & 4095) && LapisSmmu::candidate((context>>12)-LapisSmmu::pages) &&
            (off==context+0x20 || off==context+0x28);
+}
+// Reject a Stage-2 transition at the XNU register boundary as well.
+inline bool cameraStageWord(unsigned bank,size_t off,unsigned value)
+{
+    if (off==0x1000+bank*4) return value==0x1f300;
+    if (off==0x1800+bank*4) return value==1;
+    return true;
 }
 // ArmSmmu4KProgram uses these words only. A full controller mapping does
 // not authorize 32-bit TTBR halves, adjacent banks, or writes to ID registers.
 inline bool cameraBankWord(unsigned context,unsigned bank,size_t off,bool write)
 {
-    if (!context || (context&4095) || context>SM8550_APPS_SMMU_SIZE-4096 ||
-        bank<5 || bank>=96 || off>=SM8550_APPS_SMMU_SIZE || (off&3)) return false;
+    if (!LapisSmmu::candidate(bank) || context!=LapisSmmu::offset(bank) ||
+        off>=SM8550_APPS_SMMU_SIZE || (off&3)) return false;
     if (off==0x20 || off==0x24 || off==0x28) return !write;
     if (off==0x1000+4*bank || off==0x1800+4*bank) return true;
     if (off<context || off-context>=4096) return false;

@@ -12,7 +12,7 @@
 using namespace lapis_camera;
 namespace {
 constexpr unsigned sm=0x15000000, cc=0xade0000, rsc=0x17a20000, tcs=rsc+0xd00;
-constexpr unsigned own=tcs+1344, cb=sm+(128+71)*4096, ife=0xaccb000;
+constexpr unsigned own=tcs+1344, cb=sm+(128+62)*4096, ife=0xaccb000;
 enum Failure { good, privacy, window, db, missingLock, busyTcs, pllTimeout, sourceTimeout,
                noSupply, noTiming, conflict, noFrame, noIrq, failedRoute, fence, timeout, stolen, releaseBusy, badRoot, badAsid, overrun, wrongDone, layoutDrift, noPixels, shortRow, skippedRow, slotDrift, preArmDrift, aliasSid, aliasBank, policyDrift, invalidMode, invalidMv, busConstraint, rootMoved, asidMoved, actlrMoved, modeMoved, mvMoved, fault };
 
@@ -72,10 +72,10 @@ struct ModelBus final : Machine, Owner, RailAuthority {
     }
     bool physicalRail(bool on) override { return bool(vrm)==on; }
     bool routes(unsigned a,unsigned b) const override { return a==16 && b==17; }
-    unsigned grantedBank() const override { return 71; }
+    unsigned grantedBank() const override { return 62; }
     std::map<unsigned,unsigned> regs;
     bool integrated=false, mappedReceiver=false;
-    unsigned putsCount=0;
+    unsigned putsCount=0, smmuWrites=0;
     unsigned mm0=0, reads=0, writes=0, altered=0, response=0;
     unsigned vrm=0, railReads=0, modeVote=4, mvVote=904, restores=0;
     bool driftVote=false, restoreFail=false;
@@ -91,8 +91,8 @@ struct ModelBus final : Machine, Owner, RailAuthority {
         regs[0x17100004]=31;
         regs[rsc]=0x30200; regs[rsc+12]=0x800c8104;
         regs[own+0x28]=fail!=busyTcs;
-        regs[sm]=1<<10; regs[sm+32]=0x48000080;
-        regs[sm+36]=0x60000050; regs[sm+40]=0x1555;
+        regs[sm]=0x290406; regs[sm+32]=0x4c017e6b;
+        regs[sm+36]=0x60000047; regs[sm+40]=0x5111;
         regs[cc+0x132bc]=1;
         if (fail==conflict) regs[sm+0x800]=0x80200800;
     }
@@ -109,14 +109,14 @@ struct ModelBus final : Machine, Owner, RailAuthority {
         held=false;
     }
     bool resources(unsigned mm,unsigned ldo) override { return mm==0x50080 && (!ldo || ldo==0x400a0); }
-    bool geometry(unsigned id1) override { return id1==0x60000050; }
+    bool geometry(unsigned id1) override { return id1==0x60000047; }
     bool aggregate(unsigned mm, const unsigned *v,unsigned *active,unsigned *idle) override {
         for (unsigned i=0;i<5;++i) { active[i]=v[i]; idle[i]=i<3 ? 0 : 0x40000000; }
         idle[4]=mm;
         return fail!=noSupply;
     }
     bool bankIrq(unsigned b,bool on) override {
-        assert(locked && b==71 && irqOn!=on);
+        assert(locked && b==62 && irqOn!=on);
         if (fail==noIrq) return false;
         irqOn=on;
         return true;
@@ -160,7 +160,7 @@ struct ModelBus final : Machine, Owner, RailAuthority {
         return false;
     }
     bool allocate(Memory &mem,unsigned n,unsigned bits) override {
-        assert(locked && bits==48 && allocations<2);
+        assert(locked && bits==36 && allocations<2);
         if (allocations && fail==noFrame) return false;
         mem={calloc(1,n),allocations ? 0x94000000u : 0x90000000u,n,nullptr};
         if (!allocations++) tables=static_cast<uint64_t *>(mem.va);
@@ -218,7 +218,10 @@ struct ModelBus final : Machine, Owner, RailAuthority {
             return;
         }
         if (a-sm<0x100000) {
+            ++smmuWrites;
             assert(locked && shared==1);
+            if (a>=sm+0x1000 && a<sm+0x1800) assert(v==0x1f300);
+            if (a>=sm+0x1800 && a<sm+0x2000) assert(v==1);
             if (a==cb+0x58) { regs[a]&=~v; return; }
             if (a==cb && (v&1)) assert(irqOn && tablesReady && regs[cb+4]==1);
             if (a==sm+0x844 && v && fail==failedRoute) return;
@@ -310,7 +313,7 @@ struct ModelBus final : Machine, Owner, RailAuthority {
         if (a==ife+0x1220) regs[ife+0x1228]&=~v;
         if (a==ife+0x1400 && v) {
             assert(regs[sm+0x840]==0x80000800 && regs[sm+0x844]==0x80000820);
-            assert(regs[sm+0xc40]==71 && regs[sm+0xc44]==71 && regs[ife+0x1404]==0x2000);
+            assert(regs[sm+0xc40]==62 && regs[sm+0xc44]==62 && regs[ife+0x1404]==0x2000);
         }
         regs[a]=v;
     }
@@ -356,7 +359,7 @@ struct ModelBus final : Machine, Owner, RailAuthority {
         if (fail==busConstraint) regs[ife+0x1228]|=1u<<28;
         if (fail==aliasBank) {
             regs[sm+0x810]=0x80001940;
-            regs[sm+0xc10]=71;
+            regs[sm+0xc10]=62;
         }
         if (fail==policyDrift) regs[sm]=0;
         if (fail==layoutDrift) regs[sm+0x24]=0x50000030;
@@ -364,9 +367,9 @@ struct ModelBus final : Machine, Owner, RailAuthority {
         if (fail==stolen) regs[sm+0xc40]=69;
     }
     ArmSmmu4KIo registers(unsigned offset,unsigned index) override {
-        assert(offset==cb-sm && index==71);
+        assert(offset==cb-sm && index==62);
         return {this,0x100000,
-            [](void *c,size_t o,uint32_t *v){ assert(cameraBankWord(cb-sm,71,o,false)); *v=static_cast<ModelBus *>(c)->get(sm+o); return 0; },
+            [](void *c,size_t o,uint32_t *v){ assert(cameraBankWord(cb-sm,62,o,false)); *v=static_cast<ModelBus *>(c)->get(sm+o); return 0; },
             [](void *c,size_t o,uint64_t *v){ auto &r=static_cast<ModelBus *>(c)->regs;
                 assert(sm+o==cb+0x20 || sm+o==cb+0x28);
                 *v=r[sm+o]|(uint64_t(r[sm+o+4])<<32);
@@ -374,10 +377,10 @@ struct ModelBus final : Machine, Owner, RailAuthority {
                 if (f==badRoot && sm+o==cb+0x20 && !(r[cb]&1)) *v^=4096;
                 if (f==badAsid && sm+o==cb+0x28 && (r[cb]&1)) *v^=1ull<<48;
                 return 0; },
-            [](void *c,size_t o,uint32_t v){ assert(cameraBankWord(cb-sm,71,o,true)); static_cast<ModelBus *>(c)->put(sm+o,v); return 0; },
+            [](void *c,size_t o,uint32_t v){ assert(cameraBankWord(cb-sm,62,o,true)); static_cast<ModelBus *>(c)->put(sm+o,v); return 0; },
             [](void *c,size_t o,uint64_t v){ auto &r=static_cast<ModelBus *>(c)->regs;
                 assert(!(r[cb]&1) && (sm+o==cb+0x20 || sm+o==cb+0x28));
-                assert(v==((199ull<<48)|(sm+o==cb+0x20 ? 0x90000000ull : 0)));
+                assert(v==((190ull<<48)|(sm+o==cb+0x20 ? 0x90000000ull : 0)));
                 r[sm+o]=v; r[sm+o+4]=v>>32; return 0; },[](void *){return 0;}};
     }
 };
@@ -389,7 +392,7 @@ struct Board final : Controller {
 }
 extern "C" int armcpu_spi_attach(unsigned id,bool edge,void (*fn)(void *),void *arg,unsigned *,uint64_t *)
 {
-    assert(id==433 && !edge && !handler && current->locked);
+    assert(id==375 && !edge && !handler && current->locked);
     if (mode==attachFail) return -1;
     handler=fn;
     context=arg;
@@ -398,7 +401,7 @@ extern "C" int armcpu_spi_attach(unsigned id,bool edge,void (*fn)(void *),void *
 }
 extern "C" int armcpu_spi_mask(unsigned id,bool masked)
 {
-    assert(id==433);
+    assert(id==375);
     if (mode==maskFail && masked) return -1;
     if (mode==lateIrq && masked) {
         mode=pass;
@@ -422,8 +425,8 @@ static void checkService()
             &bus,
             [](void *,unsigned s,Grant &g) {
                 assert(!current->held && current->slot==s);
-                g={{2,0,1,0x60100001},71,BoardPolicy::settle(s),BoardPolicy::lanes(s),
-                   true,true,true,true,true,false,0x50080,0x400a0,0x60000050,current,current->acquire(0x8c2,63),0,16,17};
+                g={{2,0,1,0x60100001},62,BoardPolicy::settle(s),BoardPolicy::lanes(s),
+                   true,true,true,true,true,false,0x50080,0x400a0,0x60000047,current,current->acquire(0x8c2,63),0,16,17};
                 if (mode==shared) g.ldoi2Idle=false;
                 if (mode==badVote) g.other[3]=0xffffffff;
                 return current->held=true;
@@ -519,11 +522,14 @@ static void boardChecks()
         b.regs[a+48]=0x237ff;
     }
     unsigned bank=cb-sm;
-    assert(cameraBankWord(bank,71,0x24,false) && !cameraBankWord(bank,71,0x24,true));
-    assert(cameraBankWord(bank,71,0x1000+4*71,true) && !cameraBankWord(bank,71,0x1000+4*70,true));
-    assert(cameraBankWord(bank,71,bank+0x7f4,false) && !cameraBankWord(bank,71,bank+0x7f4,true));
+    assert(cameraBankWord(bank,62,0x24,false) && !cameraBankWord(bank,62,0x24,true));
+    assert(cameraBankWord(bank,62,0x1000+4*62,true) && !cameraBankWord(bank,62,0x1000+4*61,true));
+    assert(cameraBankWord(bank,62,bank+0x7f4,false) && !cameraBankWord(bank,62,bank+0x7f4,true));
     for (unsigned off:{0x20u,0x24u,0x28u,0x2cu,0x1000u,0x7f8u,1u})
-        assert(!cameraBankWord(bank,71,bank+off,false) && !cameraBankWord(bank,71,bank+off,true));
+        assert(!cameraBankWord(bank,62,bank+off,false) && !cameraBankWord(bank,62,bank+off,true));
+    assert(!cameraStageWord(62,0x1000+4*62,0) && !cameraStageWord(62,0x1800+4*62,0));
+    assert(cameraStageWord(62,0x1000+4*62,0x1f300) && cameraStageWord(62,0x1800+4*62,1));
+    assert(!cameraBankWord(bank,61,0x24,false));
     assert(cameraTtbr(bank,bank+32) && cameraTtbr(bank,bank+40));
     assert(!cameraTtbr(0,32) && !cameraTtbr(bank,bank+36) &&
            !cameraTtbr(bank,bank+4096+32) && !cameraTtbr(0x100000,0x100020));
@@ -532,13 +538,13 @@ static void boardChecks()
     {
         ModelBus isolated(0,good);
         sm8550_apps_smmu_domain d{};
-        BankWindow allowed(isolated,0x60000050,71);
+        BankWindow allowed(isolated,0x60000047,62);
         isolated.regs[cb]=1;
         assert(!allowed.pick(d));
-        assert(!isolated.regs.count(cb-4096) && !isolated.regs.count(sm+0x1000+4*70));
+        assert(!isolated.regs.count(cb-4096) && !isolated.regs.count(sm+0x1000+4*61));
         ModelBus changed(0,good);
         changed.regs[sm+0x24]=0x50000030;
-        assert(!BankWindow(changed,0x60000050,71).pick(d));
+        assert(!BankWindow(changed,0x60000047,62).pick(d));
         assert(!changed.regs.count(sm+0x1000+4*39));
     }
     {
@@ -549,6 +555,21 @@ static void boardChecks()
         uint16_t row[1600];
         assert(fmt.unpack(data.data(),fmt.bytes(),0,row,1600));
         assert(row[0]==1023 && row[1]==514 && row[2]==5 && row[3]==0);
+    }
+    for (unsigned bankId:{0u,4u,63u,70u,71u,95u,~0u}) {
+        ModelBus denied(0,good);
+        sm8550_apps_smmu_domain domain{};
+        auto before=denied.regs;
+        assert(!BankWindow(denied,LapisSmmu::id1,bankId).pick(domain));
+        assert(before==denied.regs && !BoardPolicy::model(b,0,2,bankId).ready());
+        assert(!cameraBankWord(LapisSmmu::offset(bankId),bankId,0x20,false));
+    }
+    for (unsigned off:{0x20u,0x24u,0x28u}) {
+        ModelBus denied(0,good);
+        sm8550_apps_smmu_domain domain{};
+        denied.regs[sm+off]^=1;
+        assert(!BankWindow(denied,LapisSmmu::id1,62).pick(domain));
+        assert(!denied.regs.count(sm+0x800) && !denied.regs.count(cb));
     }
     auto cfg=BoardPolicy::model(b);
     assert(cfg.ready() && !BoardPolicy::platform().ready());
@@ -566,7 +587,7 @@ static void boardChecks()
     }
     bad=cfg; bad.acl.slot0=17;
     assert(!bad.ready());
-    bad=cfg; bad.acl.slot1=128;
+    bad=cfg; bad.acl.slot1=107;
     assert(!bad.ready());
     bad=cfg; bad.acl.context+=4096;
     assert(!bad.ready());
@@ -580,9 +601,9 @@ static void boardChecks()
     assert(!bad.ready());
     bad=cfg; bad.phyBenign[0]=2;
     assert(!bad.ready());
-    bad=cfg; bad.acl.id1=0x6000004f; // bank 71 now in reserved top eight
+    bad=cfg; bad.bank=63; // bank 63 now in reserved top eight
     assert(!bad.ready());
-    bad=cfg; bad.acl.id1=0x60480050; // bank 71 below stage-1 range
+    bad=cfg; bad.acl.id1=0x60000050; // obsolete mock layout
     assert(!bad.ready());
     BoardServices board(b,cfg);
     auto s=board.callbacks();
@@ -695,7 +716,12 @@ static void boardChecks()
         BoardServices mismatch(b,bad);
         assert(!mismatch.callbacks().reserve(&mismatch,0,g) && !b.opened);
     }
-    assert(s.reserve(s.cookie,0,g) && g.bank==71 && lapis_camera_reserved_bank()==71);
+    // Neither a valid Stage-1 image nor an observed IRQ is a grant.
+    b.regs[sm+0x1000+4*62]=0x1f300;
+    b.regs[sm+0x1800+4*62]=1;
+    assert(!s.reserve(s.cookie,0,g) && lapis_camera_reserved_bank()==~0u);
+    b.regs[sm+0x1000+4*62]=b.regs[sm+0x1800+4*62]=0;
+    assert(s.reserve(s.cookie,0,g) && g.bank==62 && lapis_camera_reserved_bank()==62);
     assert(!lapis_camera_writer_enter());
     BoardServices competitor(b,cfg);
     assert(!competitor.callbacks().reserve(&competitor,0,g));
@@ -704,8 +730,8 @@ static void boardChecks()
         [](void *,unsigned,unsigned) { assert(false); }};
     sm8550_apps_smmu_domain d{};
     const uint16_t peer[]={0x1940,0x1947}, camera[]={0x800,0x820};
-    assert(!sm8550_apps_smmu_pick(&io,peer,2,&d) && d.bank==70);
-    assert(!sm8550_apps_smmu_pick(&io,camera,2,&d) && d.bank==71);
+    assert(!sm8550_apps_smmu_pick(&io,peer,2,&d) && d.bank==61);
+    assert(!sm8550_apps_smmu_pick(&io,camera,2,&d) && d.bank==62);
     b.regs[cb]=1;
     assert(sm8550_apps_smmu_pick(&io,camera,2,&d));
     b.regs[cb]=0;
@@ -801,7 +827,7 @@ static void boardChecks()
     uint8_t settle=0, lanes=0;
     b.regs[ife+0x9c]=1<<19; // stale status from before receiver reset
     assert(owner.enter(profile,settle,lanes));
-    assert(owner.geometry(0x60000050) && !owner.geometry(0x60000051));
+    assert(owner.geometry(0x60000047) && !owner.geometry(0x60000051));
     assert(owner.resources(0x50080,0x400a0) && !owner.resources(0x50060,0x400a0) &&
            !owner.resources(0x50080,0x40080));
     assert(!owner.receiverError() && !board.errors().rx);
@@ -1044,8 +1070,22 @@ int main()
             assert(!hw.data() && !bus.allocations);
             bus.polls=0;
             bus.dataReady=bus.tablesReady=bus.cpu=bus.fenced=false;
+            // The camera must not reset CBAR.TYPE to Stage-2. Keep an
+            // exclusive disabled Stage-1 bank. Every stale image is refused
+            // before allocating pages, writing the SMMU or starting the WM.
+            assert(!bus.regs[cb] && bus.regs[sm+0x1000+4*62]==0x1f300 &&
+                   bus.regs[sm+0x1800+4*62]==1);
+            unsigned writes=bus.smmuWrites;
+            for (unsigned addr:{sm+0x1000+4*62,sm+0x1800+4*62,cb,cb+4,cb+0x10,cb+0x30,
+                                cb+0x38,cb+0x3c,cb+0x20,cb+0x2c,cb+0x58}) {
+                unsigned before=bus.regs[addr];
+                bus.regs[addr]^=addr==cb+0x58 ? 2 : 1;
+                assert(sensor.capture(slot)!=Result::ok && !hw.data() && !bus.allocations);
+                assert(!bus.polls && bus.smmuWrites==writes && !bus.held);
+                bus.regs[addr]=before;
+            }
             assert(sensor.capture(slot)==Result::ok && bus.cpu && bus.fenced);
-            assert(bus.releases==2 && bus.enables==2 && hw.data());
+            assert(bus.releases==13 && bus.enables==13 && hw.data());
         } else {
             assert(result!=Result::ok && !hw.data());
             if (i==invalidMode || i==invalidMv)
@@ -1069,18 +1109,18 @@ int main()
                 assert(result==Result::cleanup && bus.allocations==2 && !bus.cpu);
                 assert(sensor.stop()==Result::cleanup);
                 if (i==aliasSid) assert(!bus.polls && bus.regs[sm+0x810]==0x80200800);
-                if (i==aliasBank) assert(bus.polls && bus.regs[sm+0xc10]==71);
+                if (i==aliasBank) assert(bus.polls && bus.regs[sm+0xc10]==62);
                 bus.regs[sm+0x810]=0;
-                bus.regs[sm]=1<<10;
+                bus.regs[sm]=0x290406;
             }
             if (i==preArmDrift) {
                 assert(!bus.polls && result==Result::cleanup && bus.allocations==2 &&
                        bus.regs[sm+0xc44]==69 && !bus.regs[ife+0x1400]);
-                bus.regs[sm+0xc44]=71;
+                bus.regs[sm+0xc44]=62;
             }
             if (i==layoutDrift) {
                 assert(result==Result::cleanup && bus.allocations==2 && !bus.cpu);
-                bus.regs[sm+0x24]=0x60000050;
+                bus.regs[sm+0x24]=0x60000047;
             }
             if (i==wrongDone) {
                 assert(result==Result::cleanup && bus.allocations==2 && !bus.cpu && bus.irqOn);
@@ -1094,7 +1134,7 @@ int main()
             if (i==badRoot || i==badAsid) assert(!bus.polls && !bus.cpu && !bus.regs[sm+0x840]);
             if (i==stolen || i==timeout || i==fence)
                 assert(bus.allocations==2 && bus.held && !bus.cpu);
-            if (i==stolen) bus.regs[sm+0xc40]=71;
+            if (i==stolen) bus.regs[sm+0xc40]=62;
             if (i==timeout) {
                 bus.regs[sm+0x840]=0x80000041;
                 bus.regs[sm+0xc40]=42;
@@ -1109,5 +1149,6 @@ int main()
     }
     checkService();
     boardChecks();
+    puts("HA2437CC 107 SMRs, 71 banks, 36-bit PA, 33 parked context conflicts and Stage-2 veto passed");
     printf("6 captures across 3 hardware models and %u injected resource/DMA failures passed\n",3*fault);
 }

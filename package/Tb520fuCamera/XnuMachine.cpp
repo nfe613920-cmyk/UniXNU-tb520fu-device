@@ -145,7 +145,7 @@ void XnuMachine::sync(Memory &mem, bool forCpu)
 ArmSmmu4KIo XnuMachine::registers(unsigned context,unsigned bank)
 {
     bankIndex=bank;
-    contextOffset=context;
+    contextOffset=LapisSmmu::candidate(bank) && context==LapisSmmu::offset(bank) ? context : 0;
     constexpr unsigned base=SM8550_APPS_SMMU_BASE, size=SM8550_APPS_SMMU_SIZE;
     return {this,size,
         [](void *c,size_t off,uint32_t *v) {
@@ -165,6 +165,7 @@ ArmSmmu4KIo XnuMachine::registers(unsigned context,unsigned bank)
         [](void *c,size_t off,uint32_t v) {
             auto *self=static_cast<XnuMachine *>(c);
             if (!cameraBankWord(self->contextOffset,self->bankIndex,off,true)) return 1;
+            if (!cameraStageWord(self->bankIndex,off,v)) return 1;
             self->put(base+unsigned(off),v);
             return 0;
         },

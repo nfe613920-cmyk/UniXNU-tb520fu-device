@@ -59,6 +59,8 @@ class FrameDomain {
     ArmSmmu4KContextConfig context{};
     Memory tables{}, frame{};
     unsigned cb = 0, oldActlr = 0, payload = 0;
+    ArmSmmu4KContextImage parked{};
+    unsigned parkedBank=~0u;
     bool checkSlots = false, claimed = false, programmed = false, irq = false, exposed = false;
     bool authorized();
     bool routesIntact();

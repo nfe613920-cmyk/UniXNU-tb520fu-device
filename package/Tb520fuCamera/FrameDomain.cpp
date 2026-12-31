@@ -19,8 +19,21 @@ bool FrameDomain::attach(Raw10 format, Buffer &b)
     do {
         unsigned layout=m.get(base+0x24);
         BankWindow window(m,layout,owner.grantedBank());
-        if (!owner.geometry(layout) || !window.pick(d) || d.count!=2 ||
+        bool resume=parkedBank!=~0u;
+        if ((resume && owner.grantedBank()!=parkedBank) || !owner.geometry(layout) ||
+            !window.pick(d,resume) || d.count!=2 ||
             !owner.routes(d.slots[0],d.slots[1])) break;
+        // Only this FrameDomain can reuse its own disabled, synchronized
+        // context. The board-level reservation alone cannot establish that.
+        if (resume) {
+            if (!parked.sctlr || rd(&m,cb+4)!=oldActlr ||
+                rd(&m,cb+0x10)!=parked.tcr2 || rd(&m,cb+0x30)!=parked.tcr ||
+                rd(&m,cb+0x38)!=parked.mair0 || rd(&m,cb+0x3c)!=parked.mair1) break;
+            auto kit=m.registers(cb,d.bank);
+            uint64_t lower,upper;
+            if (kit.read64(kit.cookie,cb+0x20,&lower) || kit.read64(kit.cookie,cb+0x28,&upper) ||
+                lower!=parked.ttbr0 || upper!=parked.ttbr1) break;
+        }
         constexpr unsigned widths[] = {32,36,40,42,44,48};
         unsigned code = (d.id2>>4)&15;
         if (code >= 6) break;
@@ -48,11 +61,13 @@ bool FrameDomain::attach(Raw10 format, Buffer &b)
         if (rd(&m,cb+4)!=(oldActlr|1)) break;
         ArmSmmu4KProgramResult r{};
         auto kit = m.registers(cb,d.bank);
+        parked={};
         auto status = ArmSmmu4KProgramDisabledContext(&kit,d.bank,&context,budget,&r);
         programmed = r.must_retain_tables || r.enabled;
         if (status || !r.enabled || !r.readback_valid || r.context_offset!=cb ||
             r.readback.ttbr0!=((uint64_t(d.asid)<<48)|tables.pa) ||
             r.readback.ttbr1!=(uint64_t(d.asid)<<48)) break;
+        parked=r.readback;
         checkSlots = true;
         if (sm8550_apps_smmu_route(&io,&d)) break;
         b.iova = iova;
@@ -167,10 +182,15 @@ bool FrameDomain::retire()
         if (irq && !owner.bankIrq(d.bank,false)) return false;
         irq = false;
         wr(&m,cb+4,oldActlr);
-        wr(&m,0x1000+4*d.bank,0);
-        wr(&m,0x1800+4*d.bank,0);
-        if (rd(&m,cb+4)!=oldActlr || rd(&m,0x1000+4*d.bank) || rd(&m,0x1800+4*d.bank))
-            return false;
+        // B-142: writing CBAR.TYPE=0 can trap under QHEE. Keep the
+        // translation disabled and Stage-1 attributes intact. Never publish
+        // this bank to peers or treat a foreign Stage-1 bank as reusable.
+        if (rd(&m,cb+4)!=oldActlr || (rd(&m,cb)&1)) return false;
+        unsigned cbar=rd(&m,0x1000+4*d.bank), cba2r=rd(&m,0x1800+4*d.bank);
+        if (cbar==0x1f300 && cba2r==1 && !rd(&m,cb)) {
+            parkedBank=d.bank;
+            // A partial program leaves parked.sctlr zero and cannot be reused.
+        } else if (cbar || cba2r || parkedBank!=~0u) return false;
         claimed = false;
     }
     if (tables.va) m.freeMemory(tables);

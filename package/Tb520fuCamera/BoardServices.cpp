@@ -186,7 +186,7 @@ bool BoardServices::acquire(unsigned index,Grant &g)
     if (previous==~0u) __atomic_store_n(&reserved,policy.bank,__ATOMIC_RELEASE);
     bool ok=lapis_camera_reserved_bank()==policy.bank &&
             m.get(SM8550_APPS_SMMU_BASE+0x24)==policy.acl.id1 &&
-            window.pick(d) && d.count==2 &&
+            (window.pick(d) || (previous==policy.bank && window.pick(d,true))) && d.count==2 &&
             d.slots[0]==policy.acl.slot0 && d.slots[1]==policy.acl.slot1;
     if (!ok && previous==~0u) __atomic_store_n(&reserved,~0u,__ATOMIC_RELEASE);
     // ArmCpu retains the callback until shutdown. Keep the bank out of peer

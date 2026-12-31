@@ -2,6 +2,7 @@
 #pragma once
 #include <stdint.h>
 #include "CaptureLease.h"
+#include "LapisSmmu.h"
 
 namespace lapis_camera {
 // A build-pinned hardware description is not proof of current ownership.
@@ -29,13 +30,11 @@ public:
     unsigned phyError[11]{}, phyBenign[11]{};
     bool phyVerified=false;
     bool bankAllowed() const {
-        unsigned banks=acl.id1&255, pages=1u<<(((acl.id1>>28)&7)+1);
-        return !(acl.id1>>31) && banks<=128 && pages>=banks &&
-               bank>=5 && bank<96 && bank+8<banks && bank>=((acl.id1>>16)&255) &&
-               acl.context==0x15000000+(pages+bank)*4096 &&
+        return acl.id1==LapisSmmu::id1 && LapisSmmu::candidate(bank) &&
+               acl.context==0x15000000+LapisSmmu::offset(bank) &&
                acl.sid0==0x800 && acl.sid1==0x820 && acl.apssContextRW &&
                acl.ttbr0RW64 && acl.ttbr1RW64 && acl.globalRead && acl.bankConfigRW &&
-               acl.routeRW && acl.slot0<128 && acl.slot1<128 && acl.slot0!=acl.slot1;
+               acl.routeRW && acl.slot0<LapisSmmu::slots && acl.slot1<LapisSmmu::slots && acl.slot0!=acl.slot1;
     }
     bool decoderReady() const {
         unsigned known=0;
@@ -69,11 +68,11 @@ public:
         return !blockers(capture);
     }
 #if defined(LAPIS_CAMERA_TEST) && !defined(KERNEL) && !defined(__APPLE__)
-    static BoardPolicy model(RailAuthority &authority, unsigned blocked=0, unsigned mask=2, unsigned grantedBank=71) {
+    static BoardPolicy model(RailAuthority &authority, unsigned blocked=0, unsigned mask=2, unsigned grantedBank=62) {
         BoardPolicy p;
         p.unavailable=blocked;
         p.ldo={0x400a0,&authority};
-        p.acl={0x60000050,0x150c7000,0x800,0x820,true,true,true,true,true,true,16,17};
+        p.acl={LapisSmmu::id1,0x15000000+LapisSmmu::offset(grantedBank),0x800,0x820,true,true,true,true,true,true,16,17};
         p.phyVerified=true;
         p.bank=grantedBank;
         p.phyError[0]=mask;

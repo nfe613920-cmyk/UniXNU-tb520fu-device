@@ -1,4 +1,4 @@
-# TB520FU 三摄控制（dev，B-180）
+# TB520FU 三摄控制（dev，B-181）
 
 开发验证内核已离线链接相机和只读 IOKit 登记服务。未在实机运行，没有开机探测、采集或应用预览。只支持 HA2437CC 上 Android 相机服务加载的这组三个模组。其他批次不要直接使用。
 
@@ -21,7 +21,7 @@
 从工作区根运行，选择新的输出目录。第一步需要 B165/dlkm/lib/modules/ 下的 camera.ko 和 qti-ocp-notifier.ko、本地 CamX、build/PixelOS-1128/vendor_boot.img 与 liblz4.so.1。后两步使用现有 dual 目录的 dev XNU 目标、编译记录和链接归档。
 
 ```bash
-out=build/tb520fu-dev/B180-check
+out=build/tb520fu-dev/B181-check
 bash work/tb520fu/tests/check_camera.sh "$out"
 python3 -B work/tb520fu/tests/build_camera_objects.py "$out"
 python3 -B work/tb520fu/tests/link_camera_kernel.py "$out"
@@ -168,3 +168,12 @@ python3 -B work/tb520fu/tests/check_camera_firmware.py "$fw"
 - kern.tb520fu_camera_probe 仅允许特权写入。1、2、3 分别为后主、前摄、微距的寄存器只读预检，申请临时互斥并只读 GIC、Titan、RSC、CMD DB 和显示配置，不触发 TCS 或写入帧缓冲。成功后 checked 为对应编号，stage 为 checked。预检不验证真实 MM0 投票。
 - 11、12、13 必须紧随对应预检，执行一次真实上电、CCI 身份读取和下电，涉及寄存器及共享电源变更。仅限另行授权。重新获取全部租约，显示隐私点并确认两个物理边沿。不会配置 CSI、LDOI2、SMMU 或帧 DMA。每模组每次启动至多尝试一次。result=0、pending=0、votes=7 时才发布 ID。votes 的 1、2、4 分别表示原票双读、升票回读、回滚校验。期望芯片/模块号依次为 13a0/13a0、13a2/13ad、eb52/eb52（十六进制）。
 - 任一探测失败立即停止。stopped=1 时不再启动下一路。pending=1 表示清理尚未完成，保留对象和租约，99 仅重试 close，不再次探测。清理成功也不补发 ID。无图像输出入口。生产采集 PolicyBlockers=0x31，仍需 LDOI2 物理测量与全投票方仲裁、CSIPHY 普通采集位定义、指定 bank XPU 许可。
+
+## B-181　Android 只读核验与 Apps SMMU 几何修正（2026-12-31）
+
+- HA2437CC 在同一 Android 启动内多次读到 pm_v8_l2（本次 regulator.70）disabled、num_users=0、requested_microamps=0、microvolts=880000、opmode=fast。六个 CSIPHY 供电链接，另有过流通知依赖。链接 active 表示驱动依赖，不能当作启用票。880000 是软件设定值。未找到 LDOI2 独立电压采样通道，没有跨投票方锁定证明。SPMI 调试节点未绑定，历史 console-ramoops 有 disabled by fuse 字样且局部损坏。未测熔丝。
+- 当前日志可见窗口内未发现有效 PHY 故障记录。六个 CSIPHY、五对 IFE/CSID、三路 SFE 和 CPAS 中断计数都为零，CCI0/1/2 为 47/38/0。未启动相机。没有普通采集事件样本，不能据此定义 PHY 错误位。
+- IFE/SFE 的设备实例归属 apps-smmu、IOMMU group 43、DMA，iommus 为 0x51/0x800/0x20。group 编号随启动分配，不代表 bank。按 DT 中断向量与 /proc/interrupts 交叉匹配，bank 0–44 的故障处理程序已登记，计数全零。不推断其他 bank 空闲或已授权。Android 保留 IOVA 区间为 0–0xfffff、0x8000000–0x80fffff（MSI）、0xffff00000 起，当前单帧映射从 0x200000 开始，长度至多 4 MiB。
+- 本机 B-039 wifi2/boot2.log 与 boot3.log 实测 ID0/1/2 为 0x4c017e6b/0x60000047/0x5111，107 个流匹配槽、71 个 bank、128 个全局寄存器页、36 位物理地址。历史 Android 日志独立印证前两项。LapisSmmu.h 固定该几何，排除低 5 和高 8 个 bank，拒绝不匹配的 ID、地址与槽号。旧测试 bank 71 越界。新模型仅模拟 bank 62、INTID 375、ASID 190，生产策略没有授权任何 bank。
+- 依据 B-142、firmware/dualboot/sm8650_stream.h 与 ArmSmmu4KContext，停流、撤路由、禁用和 TLB 同步后保留 Stage-1 属性 0x1f300/1，避免写 CBAR.TYPE=0。再次采集要求原 FrameDomain 所有权并比对禁用态、ACTLR、TCR、MAIR 和两个 TTBR。SMMU 启动期预留持续有效。33 项复用冲突注入均在提交 DMA 和写 SMMU 前被拦截。另测保留 bank、旧布局、邻接 bank、外来 Stage-1 及 Iris 通用分配器。内核编译和复现命令沿用 B-180。
+- ProbeBlockers=0，PolicyBlockers=0x31。生产 RAW10 仍关闭。不得从 Android 的驱动绑定、故障 IRQ、历史日志或模拟 bank 推导 XPU 授权。
