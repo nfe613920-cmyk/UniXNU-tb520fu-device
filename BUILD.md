@@ -308,19 +308,11 @@ printf '%s\n' "$IMG"
 
 产物在 `build/tb520fu-dev/tb520fu/macos-27.3-26C5035r/tb520fu_macos/boot/boot.img`。个人输入不同会影响摘要，应与本轮 `boot.json` 比对。镜像含个人 Data 种子，不宜公开分享。
 
-## 8. 可选的临时引导
+## 8. 临时引导风险与单系统反馈
 
-构建到第 7 节即完成。只在已具备第 2 节条件、支持临时引导且明确允许 addon 写入的设备上继续。确认已保存工作并进入 fastboot。Windows 用户可先在 WSL 中将本轮镜像复制到 Windows 本地受控目录，再在安装了 Android Platform Tools 的 PowerShell 7 中运行以下命令。核对哈希和唯一目标设备后再执行最后一行。
+构建到第 7 节即完成。B-153 A 和 B-157 mini 曾在 HA2437CC 上返回 Invalid Parameter，随后 A 槽出现 unbootable 标记。失败同一会话的读数可能尚未变化。不要把 fastboot boot 当作无副作用的验证方式，不自动重启、重试或切槽。当前 19 分区设备禁止使用单系统安装流程。B-186 是另行授权的双系统菜单诊断候选。
 
-```powershell
-$image = Read-Host '输入 boot.img 的 Windows 完整路径'
-Get-FileHash -LiteralPath $image -Algorithm SHA256
-fastboot.exe devices
-$serial = Read-Host '输入已核对的目标序列号'
-fastboot.exe -s $serial boot $image
-```
-
-不执行刷写、擦除、切槽或初始化 Data。进入桌面后检查亮度、120 Hz 手写笔、Wi-Fi、蓝牙和睡眠唤醒。保持天气关闭。
+若单系统用户反馈开机返回 Fastboot，先按 [只读采集说明](scripts/lapis-boot-report.txt) 收集状态。拍照记录首次失败和安装日志，区分第一次开机失败与多次重启后耗尽重试。候选构建和局限见 [B-188](BOOT-REVIEW.md)。
 
 ## 常见故障
 
