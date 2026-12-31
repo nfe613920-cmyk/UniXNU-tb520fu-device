@@ -1,5 +1,11 @@
 # TB520FU 单系统和临时引导排查
 
+## B-193（2026-12-31，外部 ZUXOS 1.5.10.186 单系统故障机无损恢复实测进入 macOS 登录界面）
+
+- 外部 B-189 反馈用户（TB520FU 12+256GB，ZUXOS 1.5.10.186，原刷入 B-148 单系统后首启退回 Fastboot、A 槽 `successful=no / unbootable=yes / retry=6`）使用独立补丁包 `TB520FU-B192-BootOnly-Recovery.zip`（SHA-256 `fc89cfc1b8502530e53cadb9877a006e56a959e1dfd961ac430b48f3f5e6d76d`，内置 `8c37a3544e06834fb9a296541c08083b832a09778c23f01d1179f9e93be93dce`，含 v4 版本头 `0x1c0001a4` 与失败关闭 `LapisSlotSuccess`）仅更新当前活动槽 `boot`（未重刷 `userdata`），**实机成功进入 macOS 登录界面**。
+- 至此，两类核心引导问题均已获真机实测证实修复：① `HA2437CC`（B-192）无损 `fastboot boot` 消除 `Invalid Parameter` 与 A 槽 `unbootable=yes`；② 外部 ZUXOS .186 单系统故障机（B-193）通过无损仅更新 `boot` 直接进入 macOS 登录界面。
+- 后续可选观察项：如外部用户后续方便反馈一次重启后的 Fastboot `slot-successful` 读数或连续 8 次以上重启状态，可进一步实机闭合 `LapisSlotSuccess` LUN 4 写回验收。
+
 ## B-192（2026-12-31，真机 `HA2437CC` 无损实测通关）
 
 经用户明确授权，在 `HA2437CC`（ZUXOS 1.5.10.186 ABL + `vbmeta_a flags=3`，19 分区 PixelOS + macOS 27.3 双系统日用机）上完成单次无损 `fastboot boot` 实机对照验证，**仅改 3 字节 v4 版本头（`0x1c0001a4`）彻底消除 B-153/B-157 的 `Invalid Parameter` 与 A 槽 `unbootable=yes` 副作用**：
