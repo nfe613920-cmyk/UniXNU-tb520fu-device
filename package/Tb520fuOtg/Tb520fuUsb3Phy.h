@@ -74,6 +74,7 @@ struct State {
 static State state = {};
 static tb520fu_ps5169::KernelPs5169 gPs5169;
 static uint32_t gLdog3Addr = 0;
+static uint32_t gLdoi3Addr = 0;
 
 static uint32_t read(const MmioRegion &region, unsigned offset)
 {
@@ -103,19 +104,19 @@ static bool waitBits(const MmioRegion &region, unsigned offset, uint32_t mask,
     return false;
 }
 
-static bool voteLdog3(bool enable)
+static bool voteRailByName(const char *name, uint32_t &cachedAddr, uint32_t millivolts, bool enable)
 {
-    if (!gLdog3Addr) {
+    if (!cachedAddr) {
         MmioRegion db = {};
         if (mapMmio(db, kCmdDbBase, kCmdDbSize)) {
             QcomRpmhResource res{};
-            if (qcom_cmd_db_find(reinterpret_cast<const uint8_t *>(db.map->getVirtualAddress()), kCmdDbSize, "ldog3", &res) == QcomRpmhOk) {
-                gLdog3Addr = res.address;
+            if (qcom_cmd_db_find(reinterpret_cast<const uint8_t *>(db.map->getVirtualAddress()), kCmdDbSize, name, &res) == QcomRpmhOk) {
+                cachedAddr = res.address;
             }
             unmapMmio(db);
         }
     }
-    if (!gLdog3Addr || !tb710fu_rpmh_irq_update) return false;
+    if (!cachedAddr || !tb710fu_rpmh_irq_update) return false;
     IOLock *lock = lapis_rpmh_tcs2_lock ? lapis_rpmh_tcs2_lock() : nullptr;
     if (!lock) return false;
 
@@ -130,8 +131,8 @@ static bool voteLdog3(bool enable)
         const uint32_t mask = 1u << 2; // TCS 2
         const uint32_t prev = read(rsc, 0xd00u);
         if (prev != UINT32_MAX && tb710fu_rpmh_irq_update(irqReg, mask, mask) != UINT32_MAX) {
-            const uint32_t addrs[3] = {gLdog3Addr + 8u, gLdog3Addr, gLdog3Addr + 4u};
-            const uint32_t vals[3]  = {7u, 880u, enable ? 1u : 0u};
+            const uint32_t addrs[3] = {cachedAddr + 8u, cachedAddr, cachedAddr + 4u};
+            const uint32_t vals[3]  = {7u, millivolts, enable ? 1u : 0u};
             const unsigned first = enable ? 0u : 2u;
             QcomRpmhWrite writes[32];
             const unsigned nw = qcom_rpmh_active_request(&layout, 2u, addrs + first, vals + first,
@@ -153,6 +154,14 @@ static bool voteLdog3(bool enable)
     IOLockUnlock(lock);
     unmapMmio(rsc);
     return ok;
+}
+
+static bool voteLdog3(bool enable)
+{
+    // sm8650-lenovo-tb520fu.dts: usb_dp_qmpphy needs vdda-pll=l3g (910 mV) + vdda-phy=l3i (1200 mV).
+    // Only release ldog3 on stop (ldoi3 is shared with USB2 HSPHY).
+    if (enable && !voteRailByName("ldoi3", gLdoi3Addr, 1200u, true)) return false;
+    return voteRailByName("ldog3", gLdog3Addr, 910u, enable);
 }
 
 static bool setAuxSource(uint32_t configuration)

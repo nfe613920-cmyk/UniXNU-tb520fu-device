@@ -2,6 +2,7 @@
 // Host unit tests for TB520FU USB-C OTG: QcomUcsi PPM handshake/role detection + PS5169 redriver.
 #include "../package/Tb520fuOtg/Tb520fuPs5169.h"
 #include "../package/Tb520fuOtg/Tb520fuOtgRole.h"
+#include "../package/Tb520fuOtg/Tb520fuUsb2Phy.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -140,7 +141,8 @@ static void test_lapis_roles()
         uint8_t bytes[8]{};
         ucsi_put32(bytes, status);
         ucsi_parse_status(&u, bytes, sizeof bytes);
-        return requestedRole(current, u.connected, u.usb, u.partner);
+        const int pwrDir = static_cast<int>((u.status >> 20) & 1u);
+        return requestedRole(current, u.connected, u.usb, u.partner, pwrDir);
     };
     int role = kRoleDevice;
     const uint32_t charger[] = {0x200b0a04, 0x400b0800, 0x400b0000, 0x00005804};
@@ -148,24 +150,108 @@ static void test_lapis_roles()
         role = update(role, s);
         assert(role == kRoleDevice);
     }
-    role = update(role, 0x803d5804); // B-100 cable + USB keyboard
+    role = update(role, 0x803d5804); // B-100 cable + USB keyboard (pwrDir=1, partner=4, usb=1)
     assert(role == kRoleHost);
     assert(update(role, 0x400b0800) == kRoleHost); // no forced teardown
     assert(update(role, 0) == kRoleHost);
-    assert(update(role, 0x20295804) == kRoleDevice); // PC
-    for (unsigned bits=0; bits<32; ++bits) {
-        const unsigned partner = bits >> 2;
-        const uint32_t status = (partner << 29) | ((bits & 2) << 20) | ((bits & 1) << 19);
-        const bool host = (bits & 3) == 3 && (partner == 2 || partner == 4);
+    assert(update(role, 0x20295804) == kRoleDevice); // PC (pwrDir=0, partner=1, usb=1)
+
+    // tb520fu-linux UCSI_PRESERVE_ALTMODE_MUX quirk: sourcing power (pwrDir=1) + USB=1
+    // with partner=0 or partner=DFP(1) must still enter Host mode.
+    assert(update(kRoleDevice, (1u << 19) | (1u << 20) | (1u << 21) | (0u << 29)) == kRoleHost);
+    assert(update(kRoleDevice, (1u << 19) | (1u << 20) | (1u << 21) | (1u << 29)) == kRoleHost);
+    // Sourcing power without USB flag must NOT enter Host.
+    assert(update(kRoleDevice, (1u << 19) | (1u << 20) | (0u << 21) | (1u << 29)) == kRoleDevice);
+    assert(update(kRoleDevice, (1u << 19) | (1u << 20) | (0u << 21) | (0u << 29)) == kRoleDevice);
+
+    for (unsigned bits = 0; bits < 64; ++bits) {
+        const unsigned partner = bits >> 3;
+        const unsigned pwrDir = (bits >> 2) & 1u;
+        const unsigned usb = (bits >> 1) & 1u;
+        const unsigned conn = bits & 1u;
+        const uint32_t status = (partner << 29) | (usb << 21) | (pwrDir << 20) | (conn << 19);
+        const bool host = conn && usb && (
+            partner == 2 || partner == 4 || (pwrDir == 1 && (partner == 0 || partner == 1)));
         assert(update(kRoleDevice, status) == (host ? kRoleHost : kRoleDevice));
         assert(update(kRoleBlocked, status) == kRoleBlocked);
     }
+}
+
+static void test_usb2_phy_and_repeater()
+{
+    using namespace tb520fu_usb2;
+    uint8_t spmi[256] = {};
+    unsigned statusPolls = 0;
+    unsigned totalDelayUs = 0;
+    bool sawDisable = false;
+    auto rd = [&](uint8_t off, uint8_t &val) -> bool {
+        if (off == kRptrStatusReg) {
+            ++statusPolls;
+            val = (statusPolls >= 3u) ? kRptrReadyBit : 0x00u;
+            return true;
+        }
+        val = spmi[off];
+        return true;
+    };
+    auto wr = [&](uint8_t off, uint8_t val) -> bool {
+        if (off == kRptrEnableReg && val == 0x00u) sawDisable = true;
+        spmi[off] = val;
+        return true;
+    };
+    auto dly = [&](unsigned us) { totalDelayUs += us; };
+
+    // Host mode full power-cycle reinit
+    uint8_t st = 0;
+    assert(reinitRepeater(rd, wr, dly, true, true, &st));
+    assert(sawDisable);
+    assert(st == kRptrReadyBit);
+    assert(spmi[kRptrEnableReg] == kRptrEnableVal);
+    assert(spmi[0x51u] == 0x0du && spmi[0x54u] == 0x02u && spmi[0x57u] == 0x07u &&
+           spmi[0x53u] == 0x06u && spmi[0x59u] == 0x00u);
+    assert(spmi[kRptrForceEn5] == 0x40u && spmi[kRptrForceVal5] == 0x40u);
+    assert(totalDelayUs >= 1200u);
+
+    // Device mode restores 0xe8/0xed to 0 while retaining TB520FU tuning
+    statusPolls = 3u;
+    assert(reinitRepeater(rd, wr, dly, false, false, &st));
+    assert(spmi[kRptrForceEn5] == 0x00u && spmi[kRptrForceVal5] == 0x00u);
+
+    // Timeout when repeater never reports ready
+    auto rdNotReady = [](uint8_t, uint8_t &val) -> bool { val = 0x00u; return true; };
+    assert(!reinitRepeater(rdNotReady, wr, dly, true, true, &st));
+
+    // SNPS eUSB2 HSPHY reset + 28-step SM8650 init
+    uint32_t rstReg = 0u, xoReg = 0u;
+    uint32_t phyRegs[0x200 / 4] = {};
+    bool sawRstHigh = false;
+    unsigned phyDelayUs = 0;
+    auto rdRst = [&](unsigned off) -> uint32_t { assert(off == 0u); return rstReg; };
+    auto wrRst = [&](unsigned off, uint32_t v) { assert(off == 0u); if (v & 1u) sawRstHigh = true; rstReg = v; };
+    auto rdXo  = [&](unsigned off) -> uint32_t { assert(off == kTcsrPhyXo); return xoReg; };
+    auto wrXo  = [&](unsigned off, uint32_t v) { assert(off == kTcsrPhyXo); xoReg = v; };
+    auto rdPhy = [&](unsigned off) -> uint32_t { return phyRegs[off / 4u]; };
+    auto wrPhy = [&](unsigned off, uint32_t v) { phyRegs[off / 4u] = v; };
+    auto phyDly = [&](unsigned us) { phyDelayUs += us; };
+
+    uint32_t summary = 0;
+    assert(reinitSnpsHsphy(rdRst, wrRst, rdXo, wrXo, rdPhy, wrPhy, phyDly, &summary));
+    assert(sawRstHigh && rstReg == 0u && (xoReg & 1u) == 1u);
+    assert(phyDelayUs >= 2135u);
+    assert((phyRegs[0x94u / 4u] & 0x02u) == 0u);
+    assert((phyRegs[0x54u / 4u] & 0x09u) == 0x09u);
+    assert((phyRegs[0x3cu / 4u] & 0x01u) == 0x01u);
+    assert(summary != 0u);
+
+    // Stuck reset bit rejected
+    auto rdRstStuck = [](unsigned) -> uint32_t { return 1u; };
+    assert(!reinitSnpsHsphy(rdRstStuck, wrRst, rdXo, wrXo, rdPhy, wrPhy, phyDly, &summary));
 }
 
 int main()
 {
     test_lapis_roles();
     test_ps5169();
+    test_usb2_phy_and_repeater();
     test_ucsi_handshake_and_roles();
     printf("PASS: test_otg_host\n");
     return 0;

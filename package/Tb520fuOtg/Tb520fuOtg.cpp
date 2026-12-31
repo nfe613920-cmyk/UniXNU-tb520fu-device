@@ -9,6 +9,7 @@
 #include "Tb520fuOtgAbi.h"
 #include "Tb520fuOtgRole.h"
 #include "Tb520fuPs5169.h"
+#include "Tb520fuUsb2Phy.h"
 #include "QcomRpmh.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
@@ -55,7 +56,8 @@ constexpr uint64_t kSmmuBase = 0x15000000ULL;
 constexpr uint64_t kSmmuBytes = 0x100000ULL;
 constexpr uint64_t kSpmiCoreBase = 0x0c400000ULL;
 constexpr uint64_t kSpmiCnfgBase = 0x0c42d000ULL;
-constexpr uint64_t kSpmiChnBase = 0x0c500000ULL;
+constexpr uint64_t kSpmiObsBase  = 0x0c440000ULL;
+constexpr uint64_t kSpmiChnBase  = 0x0c500000ULL;
 constexpr uint32_t kUsbIrq = 133u + 32u; // GIC SPI 133 -> INTID 165
 constexpr uint32_t kUsbSid = 0x40u;
 constexpr uint64_t kGicDistributor = 0x17100000ULL;
@@ -100,13 +102,13 @@ void unmapMmio(MmioRegion &r)
 }
 
 // ---------------------------------------------------------------------------
-// PM8550B eUSB2 Repeater (SPMI SID 7, 0xfd00) host/device mode switch
+// PM8550B eUSB2 Repeater (SPMI SID 7, 0xfd00) helpers (full reinit in Usb2Phy)
 // ---------------------------------------------------------------------------
 bool spmiWait(volatile uint32_t *reg)
 {
     for (unsigned i = 0; i < 1000; ++i) {
         const uint32_t st = reg[0x8 / 4];
-        if (st & 1u) return (st & 0x1eu) == 0;
+        if (st & 1u) return (st & 0xeu) == 0;
         IODelay(10);
     }
     return false;
@@ -121,33 +123,18 @@ bool spmiWriteByte(volatile uint32_t *chn, uint8_t off, uint8_t val)
     return spmiWait(chn);
 }
 
-bool repeaterSetHostMode(bool host)
+bool spmiReadByte(volatile uint32_t *obs, uint8_t off, uint8_t &val)
 {
-    MmioRegion core = {}, cnfg = {}, chn = {};
-    if (!mapMmio(core, kSpmiCoreBase, 0x3000) || !mapMmio(cnfg, kSpmiCnfgBase, 0x2000)) {
-        unmapMmio(core);
-        unmapMmio(cnfg);
-        return false;
-    }
-    int apid = -1;
-    const uint32_t count = core.va[0x4 / 4] & 0x7ffu;
-    for (uint32_t i = 0; i < count && i < 1024; ++i) {
-        const uint32_t m = core.va[(0x2000 + 4 * i) / 4];
-        if (((m >> 8) & 0xfffu) != 0x7fdu) continue;
-        const int owner = static_cast<int>(cnfg.va[i] & 7u);
-        if (apid < 0 || owner == 0) apid = static_cast<int>(i);
-    }
-    bool ok = false;
-    if (apid >= 0 && mapMmio(chn, kSpmiChnBase + 0x1000ULL * static_cast<uint64_t>(apid), 0x1000)) {
-        const uint8_t force = host ? (1u << 6) : 0u;
-        ok = spmiWriteByte(chn.va, 0xe8u, force) && spmiWriteByte(chn.va, 0xedu, force);
-        printf("TB520FU OTG: PM8550B clock force=%02x ok=%u\n", force, ok ? 1u : 0u);
-    }
-    unmapMmio(chn);
-    unmapMmio(cnfg);
-    unmapMmio(core);
-    return ok;
+    obs[0x0 / 4] = (1u << 27) | (static_cast<uint32_t>(off) << 4);
+    barrier();
+    if (!spmiWait(obs)) return false;
+    val = static_cast<uint8_t>(obs[0x18 / 4]);
+    return true;
 }
+
+static bool gLastUsb2ReinitOk = false;
+static uint32_t gLastRepeaterStatus = 0;
+static uint32_t gLastUsb2PhyState = 0;
 
 // ---------------------------------------------------------------------------
 // SMMU SID 0x40 coherent WB-ISH Stage-1 identity map (serialized by lapis_apps_smmu_lock)
@@ -375,6 +362,134 @@ static bool selectPipeClock(volatile uint32_t *qs, bool superspeed)
 }
 
 #include "Tb520fuUsb3Phy.h"
+
+static uint32_t gUsb2RailAddrs[4] = {};
+
+static bool ensureUsb30ClocksActive()
+{
+    MmioRegion gcc = {}, clkref = {};
+    if (!mapMmio(gcc, tb520fu_usb2::kGccUsb30Base, 0x1000) ||
+        !mapMmio(clkref, tb520fu_usb2::kTcsrClkrefBase, 0x1000)) {
+        unmapMmio(clkref);
+        unmapMmio(gcc);
+        return false;
+    }
+    auto branchOn = [&](unsigned off, bool hwg) -> bool {
+        uint32_t v = gcc.va[off / 4u];
+        if ((v & 1u) && (!(v & (1u << 31)) || (hwg && (v & 2u)))) return true;
+        if (!(v & 1u)) { gcc.va[off / 4u] = v | 1u; barrier(); }
+        for (unsigned i = 0; i < 50u; ++i) {
+            v = gcc.va[off / 4u];
+            if ((v & 1u) && (!(v & (1u << 31)) || (hwg && (v & 2u)))) return true;
+            IODelay(10);
+        }
+        return false;
+    };
+    if (gcc.va[0] & 1u) { gcc.va[0] = gcc.va[0] & ~1u; barrier(); IODelay(1); }
+    if (!(gcc.va[0x8 / 4u] & (1u << 16))) {
+        gcc.va[0x4 / 4u] = gcc.va[0x4 / 4u] & ~1u;
+        barrier();
+        for (unsigned i = 0; i < 100u && !(gcc.va[0x8 / 4u] & (1u << 16)); ++i) IODelay(10);
+    }
+    bool ok = (gcc.va[0x8 / 4u] & (1u << 16)) != 0;
+    if (ok) {
+        ok = branchOn(0x18u, false) && branchOn(0x24u, false) &&
+             branchOn(0x28u, false) && branchOn(0x88u, true) && branchOn(0x8cu, true);
+    }
+    if (ok) {
+        const uint32_t xo = clkref.va[tb520fu_usb2::kTcsrWrapperXo / 4u];
+        if (!(xo & 1u)) {
+            clkref.va[tb520fu_usb2::kTcsrWrapperXo / 4u] = xo | 1u;
+            barrier();
+            IODelay(10);
+        }
+        ok = (clkref.va[tb520fu_usb2::kTcsrWrapperXo / 4u] & 1u) != 0;
+    }
+    unmapMmio(clkref);
+    unmapMmio(gcc);
+    return ok;
+}
+
+static bool repeaterSetHostMode(bool host)
+{
+    // Ensure all 4 USB2 HSPHY + PM8550B repeater rails are powered (critical on main/non-CDC).
+    bool railsOk = true;
+    for (unsigned i = 0; i < 4u; ++i) {
+        if (!Usb3Phy::voteRailByName(tb520fu_usb2::kUsb2Rails[i].name, gUsb2RailAddrs[i],
+                                     tb520fu_usb2::kUsb2Rails[i].millivolts, true)) {
+            railsOk = false;
+        }
+    }
+    if (!railsOk) {
+        printf("TB520FU OTG: USB2 rail vote incomplete (continuing with inherited rails)\n");
+    }
+    const bool clocksOk = ensureUsb30ClocksActive();
+
+    MmioRegion core = {}, cnfg = {}, obsPage = {}, chn = {};
+    if (!mapMmio(core, kSpmiCoreBase, 0x3000) || !mapMmio(cnfg, kSpmiCnfgBase, 0x2000)) {
+        unmapMmio(core);
+        unmapMmio(cnfg);
+        return false;
+    }
+    int apid = -1;
+    const uint32_t count = core.va[0x4 / 4] & 0x7ffu;
+    for (uint32_t i = 0; i < count && i < 1024; ++i) {
+        const uint32_t m = core.va[(0x2000 + 4 * i) / 4];
+        if (((m >> 8) & 0xfffu) != tb520fu_usb2::kRepeaterPpid) continue;
+        const int owner = static_cast<int>(cnfg.va[i] & 7u);
+        if (apid < 0 || owner == 0) apid = static_cast<int>(i);
+    }
+
+    bool rptrOk = false;
+    uint8_t rptrStatus = 0;
+    if (apid >= 0) {
+        const uint64_t obsPa = kSpmiObsBase + 0x20ULL * static_cast<uint64_t>(apid);
+        const uint64_t obsBase = obsPa & ~0xfffULL;
+        const uint64_t obsOff = obsPa & 0xfffULL;
+        if (mapMmio(obsPage, obsBase, 0x1000) &&
+            mapMmio(chn, kSpmiChnBase + 0x1000ULL * static_cast<uint64_t>(apid), 0x1000)) {
+            volatile uint32_t *obs = obsPage.va + (obsOff / 4u);
+            auto rd = [obs](uint8_t off, uint8_t &val) -> bool { return spmiReadByte(obs, off, val); };
+            auto wr = [&chn](uint8_t off, uint8_t val) -> bool { return spmiWriteByte(chn.va, off, val); };
+            auto dly = [](unsigned us) { IODelay(us); };
+            // Full power-cycle reinit on host entry (tb520fu-linux qcom,host-usb2-phy-reinit-quirk).
+            rptrOk = tb520fu_usb2::reinitRepeater(rd, wr, dly, host, host, &rptrStatus);
+        }
+    }
+    unmapMmio(chn);
+    unmapMmio(obsPage);
+    unmapMmio(cnfg);
+    unmapMmio(core);
+
+    bool hsphyOk = false;
+    uint32_t hsphyState = 0;
+    if (rptrOk) {
+        MmioRegion rst = {}, xo = {}, phy = {};
+        if (mapMmio(rst, tb520fu_usb2::kGccHsphyReset, 0x1000) &&
+            mapMmio(xo, tb520fu_usb2::kTcsrClkrefBase, 0x1000) &&
+            mapMmio(phy, tb520fu_usb2::kSnpsHsphyBase, 0x1000)) {
+            auto rdRst = [&rst](unsigned off) -> uint32_t { return rst.va[off / 4u]; };
+            auto wrRst = [&rst](unsigned off, uint32_t v) { rst.va[off / 4u] = v; barrier(); };
+            auto rdXo  = [&xo](unsigned off) -> uint32_t { return xo.va[off / 4u]; };
+            auto wrXo  = [&xo](unsigned off, uint32_t v) { xo.va[off / 4u] = v; barrier(); };
+            auto rdPhy = [&phy](unsigned off) -> uint32_t { return phy.va[off / 4u]; };
+            auto wrPhy = [&phy](unsigned off, uint32_t v) { phy.va[off / 4u] = v; barrier(); };
+            auto dly   = [](unsigned us) { IODelay(us); };
+            hsphyOk = tb520fu_usb2::reinitSnpsHsphy(rdRst, wrRst, rdXo, wrXo, rdPhy, wrPhy, dly, &hsphyState);
+        }
+        unmapMmio(phy);
+        unmapMmio(xo);
+        unmapMmio(rst);
+    }
+
+    gLastRepeaterStatus = rptrStatus;
+    gLastUsb2PhyState = hsphyState;
+    gLastUsb2ReinitOk = rptrOk && hsphyOk;
+    printf("TB520FU OTG: USB2 reinit host=%u clks=%u rptr=%u(st=%02x) hsphy=%u(st=%08x)\n",
+           host ? 1u : 0u, clocksOk ? 1u : 0u, rptrOk ? 1u : 0u, rptrStatus,
+           hsphyOk ? 1u : 0u, hsphyState);
+    return rptrOk && hsphyOk;
+}
 
 constexpr unsigned kLinkLfpsRxTim = 0x1010 / 4;
 constexpr unsigned kLinkControl = 0x1024 / 4;
@@ -1008,6 +1123,9 @@ public:
         setProperty("Tb520fuOtgUsb3PhyReady", Usb3Phy::state.ready);
         setProperty("Tb520fuOtgUsb3Reverse", Usb3Phy::state.reverse);
         setProperty("Tb520fuOtgPs5169Present", Usb3Phy::gPs5169.present);
+        setProperty("Tb520fuOtgUsb2ReinitOk", gLastUsb2ReinitOk);
+        setProperty("Tb520fuOtgRepeaterStatus", static_cast<uint64_t>(gLastRepeaterStatus), 32);
+        setProperty("Tb520fuOtgUsb2PhyState", static_cast<uint64_t>(gLastUsb2PhyState), 32);
         setProperty("Tb520fuOtgLastVidPid", static_cast<uint64_t>(lastVidPid), 32);
         setProperty("Tb520fuOtgIrqCount", static_cast<uint64_t>(__atomic_load_n(&gOtgIrqCount, __ATOMIC_RELAXED)), 32);
         setProperty("Tb520fuOtgSecondaryKicks", static_cast<uint64_t>(__atomic_load_n(&gSecondaryKicks, __ATOMIC_RELAXED)), 32);
@@ -1461,10 +1579,11 @@ extern "C" void tb520fu_otg_ucsi_update(int connected, int usb, int partner, uin
         return;
     }
     gCableDetached = connected == 0;
-    const int nextRole = requestedRole(gRoleWanted, connected, usb, partner);
+    const int pwrDir = static_cast<int>((status >> 20) & 1u);
+    const int nextRole = requestedRole(gRoleWanted, connected, usb, partner, pwrDir);
     if (gRoleWanted != nextRole) {
-        printf("TB520FU OTG: UCSI conn=%d usb=%d partner=%d status=%08x -> role=%s\n",
-               connected, usb, partner, status, nextRole == kRoleHost ? "host" : "device");
+        printf("TB520FU OTG: UCSI conn=%d usb=%d pwr=%d partner=%d status=%08x -> role=%s\n",
+               connected, usb, pwrDir, partner, status, nextRole == kRoleHost ? "host" : "device");
         gRoleWanted = nextRole;
         IOLockWakeup(gRoleLock, &gRoleWanted, false);
     }
