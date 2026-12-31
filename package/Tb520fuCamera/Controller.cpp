@@ -33,6 +33,7 @@ bool Controller::acquire(const Profile &v)
     const auto &r = routes[v.slot];
     if (v.cci != r[0] || v.master != r[1] || v.phy != r[2] ||
         v.mclk != r[3] || v.reset != r[4] || !hw.claim(v)) return false;
+    full=hw.usesIfe2();
     p = &v;
     port.base = 0xac15000 + p->cci * 4096;
     return true;
@@ -47,6 +48,7 @@ bool Controller::prepare()
     domain = true;
     update(titan, 0x801, 0x800);
     if (!poll(titan, powerOn, powerOn) || !hw.fabric(p->cci, 37500000)) return false;
+    if (full && (hw.read32(cpas+0x5c) || (hw.read32(cpas+0x60)&3))) return false;
     handshake = true;
     hw.write32(cpas + 0x5c, 1);
     if (!poll(cpas + 0x60, 3, 1)) return false;
@@ -191,6 +193,8 @@ bool Controller::writerFault(Port &bus, unsigned status)
 {
     // A single WM is leased. Any other group or secondary interrupt
     // (including full VFE early done) invalidates this capture.
+    if (full && ((hw.read32(vfeBase()+0x44)&0x7f1d0) ||
+                 (hw.read32(vfeBase()+0x48)&~0x300u))) return true;
     return (status & ~doneMask()) || (full && bus.get(0x2c)) ||
            bus.get(0x70) || bus.get(0x64) || bus.get(0x68);
 }
@@ -258,7 +262,7 @@ bool Controller::receiver(const Profile &v, bool arm)
     f.put(0x14, 1);
     Port vfe{hw, vfeBase()};
     if (full) {
-        // The simulated owner supplies clocks, GDSC and CSID_TOP routing.
+        // The resource owner supplies clocks, GDSC and CSID_TOP routing.
         // Never clear another client's completion on the shared VFE.
         if (busPort.get(0x28) || writerFault(busPort,0) || vfe.get(0x44) || vfe.get(0x48))
             return false;
@@ -276,7 +280,7 @@ bool Controller::receiver(const Profile &v, bool arm)
     if (f.get(0xec) || busPort.get(0x28) || f.get(0x8c) || (f.get(0x9c)&0x100)) return false;
     completed = false;
     writing = true;
-    // CSID880 and Lite880 RDI0 supports MIPI packing. Decode RAW10 (2), not
+    // CSID880 and Lite880 RDI0 support MIPI packing. Decode RAW10 (2), not
     // payload-only (15). Count lines and pixels before accepting WM done.
     constexpr unsigned cfg0=(1u<<31)|(0x2bu<<16)|(2u<<12)|(2u<<8)|(1u<<6);
     constexpr unsigned cfg1=(1u<<15)|(1u<<3);

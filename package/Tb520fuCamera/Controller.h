@@ -4,8 +4,19 @@
 #include "Cci.h"
 
 namespace lapis_camera {
-// Exclusive VFE-lite88x WM0. Every other completion or error vetoes delivery.
-constexpr unsigned liteDone=2u;
+// A single route is fixed by the trusted grant until teardown.
+struct Receiver {
+    bool full;
+    constexpr unsigned csidBase() const { return full ? 0xacbc000 : 0xaccb000; }
+    constexpr unsigned vfeBase() const { return full ? 0xac80000 : 0xaccc000; }
+    constexpr unsigned busBase() const { return vfeBase()+(full ? 0xc00 : 0x200); }
+    constexpr unsigned writerBase() const { return vfeBase()+(full ? 0x2500 : 0x400); }
+    constexpr unsigned doneMask() const { return full ? 1u<<14 : 2u; }
+    template<class M> bool open(M &m) const {
+        if (!full) return m.open(csidBase(),0x2800);
+        return m.open(csidBase(),0xd00) && m.open(vfeBase(),0x3000) && m.open(0xacb6000,0x1000);
+    }
+};
 struct Buffer {
     uint64_t iova;
     unsigned capacity;
@@ -18,6 +29,7 @@ struct Platform {
     // RPMh votes and GCC/CAM_CC clocks under a retryable lease.
     // PMIC enable must be low. Pin/clock state must be saved and restored by relinquish, even on failure.
     virtual bool claim(const Profile &) = 0;
+    virtual bool usesIfe2() const { return false; }
     virtual bool powerUp() = 0;
     virtual bool stopFabric() = 0;
     virtual bool relinquish(bool keepFrame) = 0;
@@ -44,20 +56,9 @@ protected:
     ~Platform() = default;
 };
 
-class Controller : public Io {
+class Controller : public Io, private Receiver {
     Platform &hw;
-    // The physical platform implements Lite0 leases only. Test the split
-    // VFE880 aperture without adding a runtime route selector to XNU.
-#if defined(LAPIS_CAMERA_TEST) && !defined(KERNEL) && !defined(__APPLE__)
-    const bool full;
-#else
-    static constexpr bool full=false;
-#endif
-    unsigned csidBase() const { return full ? 0xacbc000 : 0xaccb000; }
-    unsigned vfeBase() const { return full ? 0xac80000 : 0xaccc000; }
-    unsigned busBase() const { return vfeBase()+(full ? 0xc00 : 0x200); }
-    unsigned writerBase() const { return vfeBase()+(full ? 0x2500 : 0x400); }
-    unsigned doneMask() const { return full ? 1u<<14 : liteDone; }
+
     const Profile *p = nullptr;
     struct Port {
         Platform &hw;
@@ -94,11 +95,7 @@ class Controller : public Io {
     Result waitFrame() final;
     virtual bool identifyPmic() = 0;
 protected:
-#if defined(LAPIS_CAMERA_TEST) && !defined(KERNEL) && !defined(__APPLE__)
-    explicit Controller(Platform &h, bool ife2=false) : hw(h), full(ife2), port{h, 0} {}
-#else
-    explicit Controller(Platform &h) : hw(h), port{h, 0} {}
-#endif
+    explicit Controller(Platform &h) : Receiver{false}, hw(h), port{h, 0} {}
     Controller(const Controller &) = delete;
     Controller &operator=(const Controller &) = delete;
 };

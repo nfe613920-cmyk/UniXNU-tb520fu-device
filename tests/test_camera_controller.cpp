@@ -32,6 +32,7 @@ struct Sim final : Platform {
         if (fail==foreignPhy) regs[phy+0x103c]=1;
         regs[titan] = fail==powered ? 0x80000000 : 1;
     }
+    bool usesIfe2() const override { return full; }
     bool claim(const Profile &p) override {
         assert(!held && p.slot==slot);
         held = fail!=busy;
@@ -201,7 +202,7 @@ struct Sim final : Platform {
 
 struct TestBoard final : Controller {
     Sim &sim;
-    explicit TestBoard(Sim &s) : Controller(s,s.full), sim(s) {}
+    explicit TestBoard(Sim &s) : Controller(s), sim(s) {}
     bool identifyPmic() override { return sim.poweredUp && sim.fail!=noPmic; }
     bool ldo(unsigned i, bool on) override {
         if (on) sim.rails |= 1u<<i;

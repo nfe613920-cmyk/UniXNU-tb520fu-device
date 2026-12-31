@@ -43,6 +43,16 @@ def check_tree(dtb):
     vfe = "/soc/qcom,ife2@ac80000"
     domain = "/soc/qcom,gdsc@adf2054"
     cc = get("/soc/clock-controller@ade0000", "phandle")
+    crm = "/soc/crm@add7000"
+    crmc = "/soc/syscon@adda000"
+    require(get(crm, "compatible", "s") == ["qcom,cam-crm"] and
+            get(crm, "interrupts") == [0, 121, 1] and get(crm, "qcom,sw-drv-ids") == [0] and
+            get(crm, "qcom,hw-drv-ids") == [0, 1, 2] and
+            get(crm, "reg")[4:6] == get(crmc, "reg") == [0xadda000, 0x2000] and
+            get("/soc/clock-controller@ade0000", "qcom,cam_crm-crmc") == get(crmc, "phandle"),
+            "IFE2 CRM")
+    require(get(domain, "qcom,support-cfg-gdscr") == [] and
+            get(domain, "qcom,retain-regs") == [], "IFE2 GDSC flags")
     for node, version, windows, clocks, rates in (
             (rx, "csid880", [0xacbc000, 0xd00, 0xacb6000, 0x1000], [51, 50, 52],
              [400000000, 0, 0] + [480000000, 0, 0]*4),

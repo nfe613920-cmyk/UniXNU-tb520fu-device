@@ -35,7 +35,7 @@ inline bool cameraBankWord(unsigned context,unsigned bank,size_t off,bool write)
 }
 class XnuMachine final : public Machine {
     struct Window { unsigned base, bytes; volatile uint8_t *ptr; IOMemoryMap *map; };
-    Window windows[14]{};
+    Window windows[16]{};
     unsigned count=0, contextOffset=0, bankIndex=~0u;
     uint8_t *db=nullptr;
     void *locks[2]{};

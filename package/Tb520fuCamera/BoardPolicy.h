@@ -26,6 +26,8 @@ public:
         bool globalRead, bankConfigRW, routeRW;
         unsigned slot0, slot1;
     } acl{};
+    bool full=true;
+    Ife2Authority *crm=nullptr;
     unsigned bank=~0u, unavailable=0;
     unsigned phyError[11]{}, phyBenign[11]{};
     bool phyVerified=false;
@@ -52,6 +54,7 @@ public:
         unsigned missing=unavailable;
         if (!capture) return missing&(bandwidth|receiver|display);
         if ((ldo.address>>16)!=4 || !ldo.authority) missing|=rails;
+        if (full && !crm) missing|=receiver;
         if (!bankAllowed()) missing|=bankAccess;
         if (!decoderReady()) missing|=phyDecode;
         return missing;
@@ -70,6 +73,7 @@ public:
 #if defined(LAPIS_CAMERA_TEST) && !defined(KERNEL) && !defined(__APPLE__)
     static BoardPolicy model(RailAuthority &authority, unsigned blocked=0, unsigned mask=2, unsigned grantedBank=62) {
         BoardPolicy p;
+        p.full=false;
         p.unavailable=blocked;
         p.ldo={0x400a0,&authority};
         p.acl={LapisSmmu::id1,0x15000000+LapisSmmu::offset(grantedBank),0x800,0x820,true,true,true,true,true,true,16,17};

@@ -24,7 +24,43 @@ unsigned shown;
 void (*handler)(void *);
 void *context;
 
-struct ModelBus final : Machine, Owner, RailAuthority {
+struct ModelBus final : Machine, Owner, RailAuthority, Ife2Authority {
+    unsigned rx=ife, wm=0xaccc400, busBase=0xaccc200, done=2;
+    bool reserved2=false, live2=false;
+    unsigned issue=0;
+    void fullRoute() {
+        rx=0xacbc000; wm=0xac82500; busBase=0xac80c00; done=0x4000;
+        regs[cc+0x12054]=1;
+        regs[cc+0x12058]=0x8000;
+        regs[0xacb6008]=1;
+    }
+    unsigned reserveIfe2() override {
+        assert(!reserved2 && !live2);
+        if (issue==1) return 0;
+        reserved2=true;
+        return 42;
+    }
+    bool startIfe2(unsigned key,unsigned hz,unsigned csid) override {
+        assert(reserved2 && key==42 && hz==466000000 && csid==400000000);
+        assert(regs[cc+0x12058]==0x10000 && regs[0xac13060]==1);
+        live2=true;
+        for (unsigned off:{0x12080,0x1208c,0x12098,0x13250,0x15100}) regs[cc+off]=1;
+        regs[cc+0x1206c]=issue==4 ? 0x105 : 0x601;
+        regs[cc+0x1323c]=0x105;
+        return issue!=3;
+    }
+    bool clocksLive(unsigned key) const override { return reserved2 && live2 && key==42; }
+    bool stopIfe2(unsigned key) override {
+        assert(clocksLive(key) && !regs[0xac13060] && (!allocations || (cpu && fenced)) && !irqOn);
+        if (issue==7) return false;
+        for (unsigned off:{0x12080,0x1208c,0x12098,0x13250,0x15100,0x1206c,0x1323c}) regs[cc+off]=0;
+        live2=false;
+        return true;
+    }
+    void releaseIfe2(unsigned key) override {
+        assert(reserved2 && !live2 && key==42 && regs[cc+0x12058]==0x8000);
+        reserved2=false;
+    }
     bool denyRail=false, stuck=false, low=false, powered=false;
     bool denyRollback=false;
     bool dischargeFailure=false, loseOnDone=false, loseBeforeStart=false;
@@ -122,14 +158,14 @@ struct ModelBus final : Machine, Owner, RailAuthority {
         return true;
     }
     bool fenceWriters() override {
-        assert(!regs[ife+0x1400] && !streaming);
+        assert(!regs[wm+0x00] && !streaming);
         return fenced=fail!=fence;
     }
     bool indicated() override { return held; }
     bool receiverError() override { return false; }
     bool open(unsigned a,unsigned) override {
         assert(held && a!=0xf177000 && a!=0xf148000 && a!=0xf149000);
-        if (a==sm || a==ife || (a>=0xace4000 && a<=0xacee000)) mappedReceiver=true;
+        if (a==sm || a==rx || (a>=0xace4000 && a<=0xacee000)) mappedReceiver=true;
         return ++opened!=8 || fail!=window;
     }
     void close() override { opened=0; }
@@ -195,6 +231,9 @@ struct ModelBus final : Machine, Owner, RailAuthority {
         }
     }
     unsigned get(unsigned a) override {
+        // Both owners map the same IFE2/CSID2 registers.
+        if (current && current!=this && current->reserved2 &&
+            (a-0xac80000<0x3000 || a-0xacbc000<0xd00)) return current->get(a);
         if (regs[sm+0x24]==0x50000030 && fail==layoutDrift)
             assert(a<sm+0x1000 || a>=sm+0x100000);
         if (a-port<4096) return queue.get(a-port);
@@ -280,10 +319,15 @@ struct ModelBus final : Machine, Owner, RailAuthority {
             }
             if (regs[own+0x38]==0x400a4 && !regs[own+0x3c]) { vrm=0; powered=false; ++releases; }
         }
+        if (a==cc+0x12054) {
+            assert(reserved2 && !live2 && (regs[cc+0x132bc]>>31));
+            if ((v&1) ? issue!=8 : issue!=2) regs[a+4]=(v&1) ? 0x8000 : 0x10000;
+        }
+        if (a==0xacb6008) assert(live2 && (v==1 || v==0x101));
         if (a==cc+4) regs[cc]=(regs[cc]&~0x80000000u)|
             ((v && fail!=pllTimeout) ? 0x80000000 : 0);
         constexpr unsigned roots[]={0x132d4,0x10034,0x10018,0x1325c,0x131a4,0x131cc,0x131e8,
-            0x15000,0x1501c,0x15054,0x13238,0x1104c,0x150e4,0x15104,0x15164,0x13000,0x13028};
+            0x15000,0x1501c,0x15054,0x13238,0x1104c,0x150e0,0x15104,0x15164,0x13000,0x13028};
         for (unsigned off:roots) if (a==cc+off && !(fail==sourceTimeout && off==0x10018))
             v&=~1u;
         if (a==cc+0x132bc) v=(v&0xfff)|((v&1) ? 0 : 0x80000000);
@@ -291,41 +335,44 @@ struct ModelBus final : Machine, Owner, RailAuthority {
             assert((regs[cc+0x131bc]&1) && (regs[cc+0x131c8]&1));
             regs[a+4]=v;
             if (current && !v && (polls || (integrated && allocations))) {
-                assert(!streaming && !regs[ife+0x1400] && (shown || integrated));
+                assert(!streaming && !regs[wm+0x00] && (shown || integrated));
                 regs[a+4]=mode==deny ? 2 : mode==wedged ? 1 : 0;
                 fenced=!regs[a+4];
             }
         }
-        if (a==ife+0x1434) {
+        if (a==wm+0x34) {
             if (fail==rootMoved) regs[cb+0x20]^=4096;
             if (fail==actlrMoved) regs[cb+4]^=2;
             if (fail==modeMoved) modeVote=5;
             if (fail==mvMoved) mvVote=896;
         }
-        if (a==ife+0x1434 && fail==aliasSid) {
+        if (a==wm+0x34 && fail==aliasSid) {
             regs[sm+0x810]=0x80200800;
             regs[sm+0xc10]=12;
         }
-        if (a==ife+0x1434 && fail==preArmDrift) regs[sm+0xc44]=69;
-        if (a==ife+16) regs[ife+0x7c]=1;
-        if (a==ife+0xa4) regs[ife+0x9c]&=~v;
-        if (a==ife+0x84) regs[ife+0x7c]&=~v;
-        if (a==ife+0xf4) regs[ife+0xec]&=~v;
-        if (a==ife+0x1220) regs[ife+0x1228]&=~v;
-        if (a==ife+0x1400 && v) {
+        if (a==wm+0x34 && fail==preArmDrift) regs[sm+0xc44]=69;
+        if (a==rx+16) regs[rx+0x7c]=1;
+        if (a==rx+0xa4) regs[rx+0x9c]&=~v;
+        if (a==rx+0x84) regs[rx+0x7c]&=~v;
+        if (a==rx+0xf4) regs[rx+0xec]&=~v;
+        if (a==busBase+0x20) regs[busBase+0x28]&=~v;
+        if (a==wm && v) {
+            assert(regs[cc+(slot==1 ? 0x150f8 : slot==0 ? 0x1517c : 0x1511c)]==1);
+            if (reserved2) assert(live2 && regs[0xacb6008]==0x101 && !regs.count(ife+0x1400));
             assert(regs[sm+0x840]==0x80000800 && regs[sm+0x844]==0x80000820);
-            assert(regs[sm+0xc40]==62 && regs[sm+0xc44]==62 && regs[ife+0x1404]==0x2000);
+            assert(regs[sm+0xc40]==62 && regs[sm+0xc44]==62 && regs[wm+0x04]==0x2000);
         }
         regs[a]=v;
     }
     void delay(unsigned us) override {
         if (!streaming || us!=1000) return;
+        if (polls && mode==missingDone) return;
         assert(++polls==1 && frame && !cpu);
         if (integrated) {
             // Independent synthetic sensor ramp, including nonzero padding.
             unsigned width=slot==2 ? 1600 : 2104, height=slot==2 ? 1200 : 1560;
             unsigned pitch=slot==2 ? 2000 : 2640;
-            assert(regs[ife+0x1414]==pitch);
+            assert(regs[wm+0x14]==pitch);
             memset(frame,0xed,pitch*height);
             for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;x+=4) {
                 auto dst=frame+y*pitch+x/4*5;
@@ -344,20 +391,26 @@ struct ModelBus final : Machine, Owner, RailAuthority {
                 memset(frame+y*pitch,123,n);
             }
         }
+        if (issue==9) regs[0xacb6008]=0x102;
+        if (issue==10) regs[busBase+0x2c]=1;
+        if (issue==13) regs[0xac80044]=0x10;
+        if (issue==14) regs[0xac80048]=1;
+        if (issue==15) regs[0xac80e00]=1;
+        if (issue==16) regs[cc+0x12080]=0;
         if (driftVote) mvVote=896;
         if (fail==overrun) frame[slot==2 ? 2400000 : 4118528]^=1;
-        regs[ife+0x1478]=fail==wrongDone ? 0x2100 : 0x2000;
-        regs[ife+0x588]=slot==2 ? (1200u<<16)+1600 : (1560u<<16)+2104;
-        assert(regs[ife+0x208]==0x2b1 && regs[ife+0x20c]==1);
-        regs[ife+0x9c]=0x100;
-        regs[ife+0x220]=0x2b0000+(slot==2 ? 2000 : 2630);
-        regs[ife+0x228]=0x12341234;
-        regs[ife+0xec]=24;
-        regs[ife+0x1228]=mode==missingDone ? 0 : 2;
+        regs[wm+0x78]=fail==wrongDone ? 0x2100 : 0x2000;
+        regs[rx+0x588]=slot==2 ? (1200u<<16)+1600 : (1560u<<16)+2104;
+        assert(regs[rx+0x208]==0x2b1 && regs[rx+0x20c]==1);
+        regs[rx+0x9c]=0x100;
+        regs[rx+0x220]=0x2b0000+(slot==2 ? 2000 : 2630);
+        regs[rx+0x228]=0x12341234;
+        regs[rx+0xec]=24;
+        regs[busBase+0x28]=mode==missingDone ? 0 : done;
         if (current && mode==irqFault) handler(context);
         if (fail==releaseBusy) regs[own+0x28]=0;
         if (fail==asidMoved) regs[cb+0x2c]^=1u<<16;
-        if (fail==busConstraint) regs[ife+0x1228]|=1u<<28;
+        if (fail==busConstraint) regs[busBase+0x28]|=1u<<28;
         if (fail==aliasBank) {
             regs[sm+0x810]=0x80001940;
             regs[sm+0xc10]=62;
@@ -958,6 +1011,102 @@ static void boardChecks()
         assert(resumed);
         current=nullptr;
     }
+    // Separate service/driver mappings, one simulated device. Replay
+    // full IFE2 startup, completion, fault and retained cleanup paths.
+    for (unsigned i=0;i<3;++i) for (unsigned issue=0;issue<=20;++issue) {
+        ModelBus bus(i,good);
+        bus.fullRoute();
+        bus.integrated=bus.held=true;
+        bus.issue=issue;
+        bus.mm0=baseline;
+        current=&bus;
+        mode=issue==11 ? missingDone : issue==12 ? deny : pass;
+        auto cfg2=BoardPolicy::model(b);
+        cfg2.full=true;
+        assert(!cfg2.ready() && cfg2.ready(false));
+        cfg2.crm=&bus;
+        if (issue==17) cfg2.acl.ttbr1RW64=false;
+        if (issue==18) cfg2.acl.context+=4096;
+        if (issue==19) b.sampleFault=1;
+        unsigned phyStatus=(i==0 ? 0xacec000 : i==1 ? 0xace4000 : 0xace6000)+0x10b0;
+        if (issue==20) b.regs[phyStatus]=4;
+        BoardServices concrete(b,cfg2);
+        if (!issue) {
+            auto hooks=concrete.callbacks();
+            Grant grant{};
+            auto &crmIrq=b.regs[0x17100200+4*(153/32)];
+            crmIrq=1u<<(153%32);
+            assert(!hooks.reserve(hooks.cookie,i,grant) && !bus.reserved2);
+            crmIrq=0;
+            assert(hooks.reserve(hooks.cookie,i,grant));
+            uint32_t dot[256]={0xff30d158};
+            assert(hooks.present(hooks.cookie,10,dot,16));
+            for (unsigned irq:{463u,720u,637u,638u,153u}) {
+                auto &pending=b.regs[0x17100200+4*(irq/32)];
+                pending=1u<<(irq%32);
+                assert(hooks.visible(hooks.cookie,10)==(irq==463 || irq==720));
+                pending=0;
+            }
+            hooks.dismiss(hooks.cookie,10);
+            hooks.release(hooks.cookie);
+        }
+        ServiceOwner lease(bus,concrete.callbacks());
+        Hardware hw(bus,lease);
+        Board controller(hw);
+        Sensor sensor(controller);
+        if (issue==5) bus.regs[0xacb6008]=0x102;
+        if (issue==6) bus.regs[0xac80e00]=1;
+        auto result=sensor.capture(i);
+        if (!issue) {
+            assert(result==Result::ok && bus.fenced && bus.cpu && hw.data());
+            uint16_t row[2104]{};
+            auto fmt=Raw10::mode(i);
+            for (unsigned y=0;y<fmt.height;++y) {
+                assert(hw.readRow(y,row,fmt.width));
+                for (unsigned x=0;x<fmt.width;++x) assert(row[x]==((17*y+x+i)&1023));
+            }
+            hw.discard();
+        } else {
+            assert(result!=Result::ok && !hw.data());
+            if (issue<=6 || issue>=17) assert(!bus.polls);
+            if (issue==10) assert(concrete.errors().secondary==1);
+            if (issue==13) assert(concrete.errors().vfeStatus==0x10);
+            if (issue==14) assert(concrete.errors().vfeTiming==1);
+            if (issue>=17 && issue<=19) assert(!bus.putsCount && !bus.smmuWrites && !bus.mappedReceiver);
+            if (issue==19) b.sampleFault=0;
+            if (issue==20) {
+                assert(concrete.errors().unknownPhy[0]==4 && !bus.regs[bus.wm]);
+                b.regs[phyStatus]=0;
+            }
+            if (issue==5) assert(bus.regs[0xacb6008]==0x102);
+            if (issue==6) assert(bus.regs[0xac80e00]==1);
+            if (issue==9) {
+                assert(bus.regs[0xacb6008]==0x102 && bus.reserved2);
+                bus.regs[0xacb6008]=0x101;
+            }
+            if (issue==15 || issue==16) {
+                assert(result==Result::cleanup && bus.allocations && bus.live2 && bus.reserved2);
+                bus.regs[0xac80e00]=0;
+                bus.regs[cc+0x12080]=1;
+            }
+            if (issue==11 || issue==12) {
+                assert(bus.allocations && bus.reserved2 && bus.live2);
+                if (issue==11) bus.regs[0xac80c28]=0x4000;
+                if (issue==12) { bus.regs[0xac13060]=0; bus.fenced=true; }
+            }
+            if (issue==8) bus.regs[cc+0x12058]=0x8000;
+            bus.issue=0;
+            mode=pass;
+            for (unsigned n=0;n<4 && result==Result::cleanup;++n) result=sensor.stop();
+            assert(result!=Result::cleanup && !hw.data());
+        }
+        assert(!bus.reserved2 && !bus.live2 && !bus.allocations && !bus.opened && !b.opened);
+        assert(!bus.irqOn && !bus.vrm && !b.heldRail && bus.mm0==baseline);
+        assert(bus.regs[cc+0x12054]==1 && bus.regs[cc+0x12058]==0x8000);
+        assert(bus.regs[0xacb6008]==(issue==5 ? 0x102u : 1u));
+        current=nullptr;
+    }
+    puts("IFE2 integrated RAW10 on three slots and 60 resource/route/drain failures passed");
     // Probe with the real platform policy. No supplied MM0 word or DMA grant.
     for (unsigned n=0;n<12;++n) {
         ModelBus bus(0,good);

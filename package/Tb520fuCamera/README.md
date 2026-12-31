@@ -1,4 +1,4 @@
-# TB520FU 三摄控制（dev，B-183）
+# TB520FU 三摄控制（dev，B-184）
 
 开发验证内核已离线链接相机和只读 IOKit 登记服务。未在实机运行，没有开机探测、采集或应用预览。只支持 HA2437CC 上 Android 相机服务加载的这组三个模组。其他批次不要直接使用。
 
@@ -21,7 +21,7 @@
 从工作区根运行，选择新的输出目录。第一步需要 B165/dlkm/lib/modules/ 下的 camera.ko 和 qti-ocp-notifier.ko、本地 CamX、build/PixelOS-1128/vendor_boot.img 与 liblz4.so.1。后两步使用现有 dual 目录的 dev XNU 目标、编译记录和链接归档。
 
 ```bash
-out=build/tb520fu-dev/B183-check
+out=build/tb520fu-dev/B184-check
 bash work/tb520fu/tests/check_camera.sh "$out"
 python3 -B work/tb520fu/tests/build_camera_objects.py "$out"
 python3 -B work/tb520fu/tests/link_camera_kernel.py "$out"
@@ -193,3 +193,13 @@ python3 -B work/tb520fu/tests/check_camera_firmware.py "$fw"
 - 对照同 SoC 的 [CSID880](https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8650/blob/oneplus/sm8650_v_15.0.0_oneplus12/vendor/qcom/opensource/camera-kernel/drivers/cam_isp/isp_hw_mgr/isp_hw/ife_csid_hw/cam_ife_csid880.h#L668-L775)、[TOP 路由](https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8650/blob/oneplus/sm8650_v_15.0.0_oneplus12/vendor/qcom/opensource/camera-kernel/drivers/cam_isp/isp_hw_mgr/isp_hw/ife_csid_hw/cam_ife_csid_hw_ver2.c#L4984-L5026) 和 [VFE880](https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8650/blob/oneplus/sm8650_v_15.0.0_oneplus12/vendor/qcom/opensource/camera-kernel/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/vfe17x/cam_vfe880.h#L1789-L1820)，再用两套本机 camera.ko 描述表交叉验证。RX 布局相同，VFE 写入器不同。Lite0 为 WM0、组 1、完成位 1。IFE2 为 WM23（0xac82500）、组 12、完成位 14，消费地址在 WM+0x78。主机模型要求 TOP+8 为 0x101、TOP+0x14 为零，在映射前、启用前、等帧和退出时核对。拒绝路由漂移、遗留状态、第二组中断和混合完成。
 - 仅主机测试构造器可选 IFE2。两版 XNU 固定 Lite0，未扩大 MMIO 范围或更改 GIC。切换前还需统一 IFE2 电源与时钟租约、CPAS 及共享 TOP 的保存恢复、IRQ 归属、写入器排空和错误报告，验证 RDI0 选择与实际数据。禁止只换基址。
 - DMA 完成后再次核对 LDOI2 物理反馈接口、独占、使能、模式及电压投票。漂移时丢帧并保留清理责任。CSIPHY 报告单列使能掩码外的状态，未知位仍拒绝。ZUXOS hypvm.mbn 含虚拟 bank 转换和相机安全预览 Stage-2 诊断，不能据此确定当前虚拟化模式、物理 bank 或 XPU 授权。未获 LDOI2 物理反馈与全投票方独占、普通 PHY 位定义、指定 bank 授权，PolicyBlockers=0x31，生产 RAW10 仍关闭。
+
+## B-184　IFE2 资源管理、排空与独立身份诊断（2026-12-31）
+
+- 取代 B-183 的测试构造器开关。BoardPolicy 的目标为 IFE2，BoardServices 申请可信 Ife2Authority，ServiceOwner 将本次租约交给 Hardware 和 Controller。探测不申请此租约。生产环境尚无 CRM 提供者，PolicyBlockers 从 0x31 变为 0x35，新增 0x04 表示缺接收端资源管理。ProbeBlockers 仍为 0。缺授权时在映射前拒绝，无运行时选路参数，不回退到 Lite0。
+- 以 live.dtb 和 PixelOS、ZUXOS vendor_boot 中相同的 gdsc-regulator.ko 与 camcc-pineapple.ko 核对 CFG_GDSCR 完成位、CAMCC 时钟表和重定位。IFE2 独立 GDSC 0xadf2054 从软件关断态申请，+4 位 16/15 分别确认开启/关闭。仿真约定 CRM 提供者固定 PLL5-even、IFE2 466 MHz、CSID 400 MHz 及五个分支，驱动校验选择器和门控。档位取自 DT 最低档，吞吐和实物时序未验证。未直接写 CRM、改 PLL5 或伪造授权。
+- 前摄 CSI0 定时器例外。旧公式算出 0x150e4，模块实际为 0x150e0，定时器门控 0x150f8、PHY0 门控 0x150fc，0x15100 属于共享 CSID RX。两条路径均已修正，CSI1/4 保留原值。
+- 全局互斥覆盖 TOP、CPAS、显示和回滚。CPAS 要求空闲，检查 27 个写入器后仅将 TOP+8 从 1 切到 0x101。双路同步或路由漂移时暂停恢复，不覆盖外来值。GIC 保持屏蔽，轮询本次 CSID2/IFE2（463/720）及所选 PHY 的状态。CRM 153 和 Lite0 637/638 作为外部中断排除。记录 VFE 状态、帧时序和第二组总线错误，SMMU 故障继续走专用中断。
+- 只有 WM23 完成位 14 和目标地址匹配才确认写入完成。再次核对全部写入器、关停请求与 CPAS 应答，之后撤销 SMMU 映射并同步缓存。未排空时保留映射与租约，等待清理重试。恢复 TOP、停止 CRM 时钟、确认域关断后释放资源。模拟三槽逐像素回读，覆盖缺权限、投票冲突、未知 PHY 位、错误时钟、迟到完成、外部写入器及清理重试。
+- LDOI2 仍缺独立的物理反馈与全投票方仲裁。CSIPHY 普通 IRQ 仅见状态转储与清除，不能使用 BIST 或 CSID 位表代替。SMMU 安全代理及虚拟 bank 记录没有给出指定物理 bank 的 APSS/XPU 许可。真实 RAW10 关闭，微距无 Android 开流记录。
+- 独立镜像在 build/tb520fu-dev/B184/image，沿用 B-180 的身份诊断顺序、停止条件及 B-181 的打包脚本。仅供另行授权后的预检和身份诊断，不包含相机预览入口。此前 fastboot boot 返回 Invalid Parameter 并影响 A 槽，本轮未验证引导或解决该问题。

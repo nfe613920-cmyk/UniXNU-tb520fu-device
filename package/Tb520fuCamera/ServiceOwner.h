@@ -16,6 +16,8 @@ struct Grant {
     RailAuthority *authority=nullptr;
     unsigned railLease=0, sampleSequence=0;
     unsigned slot0=~0u, slot1=~0u;
+    Ife2Authority *crm=nullptr;
+    unsigned fabricLease=0;
 };
 
 // Synchronous service callbacks, never called in interrupt context. Visible
@@ -48,6 +50,8 @@ public:
     bool resources(unsigned mm, unsigned ldo) final {
         return token && mm==grant.mmAddress && ldo==grant.ldoAddress;
     }
+    Ife2Authority *ife2() const final { return token && !probe ? grant.crm : nullptr; }
+    unsigned ife2Lease() const final { return token && !probe ? grant.fabricLease : 0; }
     unsigned grantedBank() const final { return token && !probe ? grant.bank : ~0u; }
     bool ownsRailVote(unsigned address) const final {
         return token && !probe && grant.authority && grant.railLease &&

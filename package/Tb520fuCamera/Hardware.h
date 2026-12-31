@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #pragma once
 #include "Controller.h"
+#include "CaptureLease.h"
 #include "../Tb520fuIris/Sm8550AppsSmmu.h"
 #include "../Tb520fuA750/QcomRpmh.h"
 #include "ArmSmmu4KProgram.h"
@@ -13,6 +14,8 @@ namespace lapis_camera {
 // LDOI2 must be exclusively available and initially off.
 struct Owner {
     virtual bool enter(const Profile &, uint8_t &settle, uint8_t &laneMask) = 0;
+    virtual Ife2Authority *ife2() const { return nullptr; }
+    virtual unsigned ife2Lease() const { return 0; }
     virtual bool resources(unsigned mm, unsigned ldo) = 0;
     virtual bool ownsRailVote(unsigned address) const = 0;
     virtual bool physicalRail(bool on) = 0;
@@ -85,6 +88,12 @@ class Hardware final : public Platform {
     Machine &m;
     Owner &owner;
     FrameDomain dma;
+    Receiver rx{};
+    bool usesIfe2() const final { return rx.full; }
+    bool domain2=false, clocks2=false, top2=false;
+    bool startFull();
+    bool stopFull();
+    bool fullLive() const;
     Raw10 format{};
     const Profile *p = nullptr;
     uint8_t settle = 0, lanes = 0;

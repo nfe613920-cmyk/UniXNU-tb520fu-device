@@ -38,21 +38,27 @@ def modules(path, digest):
         name = data[pos+110:pos+109+length]
         pos = (pos+110+length+3) & ~3
         if name in (b"lib/modules/arm_smmu.ko", b"lib/modules/rpmh-regulator.ko",
-                    b"lib/modules/qnoc-pineapple.ko", b"lib/modules/camcc-pineapple.ko"):
+                    b"lib/modules/qnoc-pineapple.ko", b"lib/modules/camcc-pineapple.ko",
+                    b"lib/modules/gdsc-regulator.ko"):
             result[bytes(name).split(b"/")[-1]] = data[pos:pos+size]
-            if len(result) == 4:
+            if len(result) == 5:
                 return result
         pos += size
-    raise SystemExit("Missing SMMU, RPMh NoC or CAMCC module")
+    raise SystemExit("Missing SMMU, RPMh, NoC, GDSC or CAMCC module")
 
 
 images = modules("build/PixelOS-1128/vendor_boot.img",
                  "f5ae604b0d21ad2b9c99f83018add5c394c6053237fc34393366972698ec7944")
 if len(sys.argv) == 2:
     zux = modules(sys.argv[1], "a1a498b554849f02deec15fb5db4dd93af4d02c9d2950ab3cba9931f708bfe70")
-    for name in (b"arm_smmu.ko", b"rpmh-regulator.ko", b"camcc-pineapple.ko"):
+    for name in (b"arm_smmu.ko", b"rpmh-regulator.ko", b"camcc-pineapple.ko", b"gdsc-regulator.ko"):
         check(images[name] == zux[name], "Different ZUXOS driver: " + name.decode())
     print("PixelOS and ZUXOS arm_smmu and rpmh-regulator are byte-identical.")
+gdsc = images[b"gdsc-regulator.ko"]
+check(hashlib.sha256(gdsc).hexdigest() ==
+      "617a29c111f285d2dfbf7d10ca5eb95b87867b080ccdd25c088875adc4a469e5", "Unexpected GDSC")
+for pc, op in ((0x13f0, 0x52800096), (0x1458, 0x12100108), (0x1474, 0x12110108)):
+    check(struct.unpack_from("<I", gdsc, 0x13c0+pc)[0] == op, "CFG_GDSCR offset and power completion")
 cam = images[b"camcc-pineapple.ko"]
 check(hashlib.sha256(cam).hexdigest() ==
       "ed6909b15337d438920fc0c1b12b8d7cd751e76c90c9317f5a3bc69df462afae", "Unexpected CAMCC")
@@ -64,6 +70,17 @@ for base, cmd, table, rates in ((0x7f28, 0x13238, 0x1870, (400, 480)),
     check(struct.unpack_from("<I", cam, 0x5198+base)[0] == cmd and
           all(struct.unpack_from("<Q", cam, 0x1400+table+24*i)[0] == rate*1000000
               for i, rate in enumerate(rates)), "IFE2 clock source")
+# Parent map 5 selects PLL5-even via mux 6, HID 1. The relocations
+# bind this RCG to CRM and the parent to cam_cc_pll5_out_even.hw.
+rel = {pc: (info >> 32, add) for pc, info, add in struct.iter_unpack("<QQq", cam[0x107e8:0x13860])}
+check(rel[0x2158] == (0x261, 0x62c8) and rel[0x2180] == (0x299, 0) and
+      cam[0x1400+0x20b8:0x1400+0x20bc] == bytes((0, 0, 10, 6)) and
+      struct.unpack_from("<I", cam, 0x1400+0x20c8)[0] == 0x10a, "IFE2 PLL5 CRM")
+for timer, branch, phy, root in ((0x2898, 0x27e0, 0x3590, 0x150e0),
+                                 (0x2a20, 0x2968, 0x3648, 0x15104),
+                                 (0x2eb8, 0x2e00, 0x3870, 0x15164)):
+    check(all(struct.unpack_from("<I", cam, 0x5198+off)[0] == value for off, value in
+              ((timer, root), (branch+0x48, root+24), (phy+0x48, root+28))), "PHY timer and gates")
 print("Verified CSID and IFE2 gates and rates. No clock ownership inferred.")
 rpmh = images[b"rpmh-regulator.ko"]
 check(hashlib.sha256(rpmh).hexdigest() ==

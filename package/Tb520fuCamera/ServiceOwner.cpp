@@ -8,7 +8,7 @@ extern "C" int armcpu_spi_mask(uint32_t, bool);
 namespace lapis_camera {
 namespace {
 constexpr unsigned interrupts[]=TB520FU_IRIS_CB_INTIDS;
-constexpr unsigned ife=0xaccb000, cpas=0xac13000;
+constexpr unsigned cpas=0xac13000;
 unsigned busy, sequence;
 // ArmCpu@13a27d4 has no detach. Never retain a session pointer or an MMIO
 // mapping in the permanent callback. A late interrupt invalidates a new frame.
@@ -37,7 +37,7 @@ bool ServiceOwner::enter(const Profile &p, uint8_t &settle, uint8_t &lanes)
         __atomic_store_n(&busy,0,__ATOMIC_RELEASE);
         return false;
     }
-    if (grant.probeOnly!=probe || !grant.exclusive || !grant.ldoi3Ready || !grant.irqsQuiesced ||
+    if (bool(grant.crm)!=bool(grant.fabricLease) || (probe && grant.crm) || grant.probeOnly!=probe || !grant.exclusive || !grant.ldoi3Ready || !grant.irqsQuiesced ||
         (!probe && (!grant.ldoi2Idle || !grant.authority || !grant.railLease || !grant.dedicatedBank ||
                     grant.bank>=sizeof(interrupts)/sizeof(*interrupts) ||
                     (line.id && line.id!=interrupts[grant.bank])))) {
@@ -134,10 +134,17 @@ bool ServiceOwner::fenceWriters()
     if (drained) return true;
     if (!stopping) {
         // Read only while CAMNOC is live. WM disable alone is not a fence.
-        if ((bus.get(ife+0x1400)&1) || bus.get(ife+0x204) || bus.get(ife+0x500) ||
+        Receiver rx{ife2()!=nullptr};
+        unsigned ife=rx.csidBase(), base=rx.busBase();
+        if (rx.full && !ife2()->clocksLive(ife2Lease())) return false;
+        if ((bus.get(rx.writerBase())&1) || bus.get(ife+0x204) || bus.get(ife+0x500) ||
             (bus.get(cpas+0x60)&3)!=1) return false;
-        failed |= (bus.get(ife+0x1228)&~liteDone) || bus.get(ife+0x1270) ||
-                  bus.get(ife+0x1264)!=0 || bus.get(ife+0x1268)!=0 ||
+        if (rx.full) {
+            for (unsigned i=0;i<27;++i)
+                if (bus.get(rx.vfeBase()+0xe00+i*256)&1) return false;
+        }
+        failed |= (bus.get(base+0x28)&~rx.doneMask()) || (rx.full && bus.get(base+0x2c)) || bus.get(base+0x70) ||
+                  bus.get(base+0x64)!=0 || bus.get(base+0x68)!=0 ||
                   (bus.get(ife+0xec)&16)!=0;
         receiverError();
         stopping=true;

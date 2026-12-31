@@ -67,10 +67,12 @@ if python3 -B "$dev/scripts/lapis-camera.py" "$vendor" "$out/bad-irq.dtb" "$out/
     exit 1
 fi
 grep -q 'ValueError: SMMU bank interrupt mismatch' "$out/irq.err"
-for case in mm0 csid2 ife2 gdsc ldoi2 mode load rails handoff channel tbu peer cci2 sfe extra; do
+for case in mm0 crm csid2 ife2 gdsc ldoi2 mode load rails handoff channel tbu peer cci2 sfe extra; do
     bad="$out/bad-$case.dtb"
     cp "$dtb" "$bad"
     case "$case" in
+        crm) fdtput -t u "$bad" /soc/crm@add7000 interrupts 0 122 1
+             reason="IFE2 CRM" ;;
         csid2) fdtput -t x "$bad" /soc/qcom,csid2@acbb000 reg acbb000 d00 acb6000 1000
                reason="IFE2 receiver windows" ;;
         ife2) fdtput -t u "$bad" /soc/qcom,ife2@ac80000 clock-rates 400000000

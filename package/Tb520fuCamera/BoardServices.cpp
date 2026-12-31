@@ -24,7 +24,7 @@ bool usbReady() { return lapis_usb_ldoi3_mv && lapis_usb_ldoi3_mv()==1200; }
 constexpr unsigned exclusive=1u<<31, gic=0x17100000, rsc=0x17a20000;
 unsigned writers, linearReady, reserved=~0u;
 lapis_camera::BoardServices *lease;
-constexpr unsigned mdp=0xae01000, ife=0xaccb000;
+constexpr unsigned mdp=0xae01000;
 constexpr unsigned first=lapis_scan::base+32*lapis_scan::stride+(2944-48)*4;
 unsigned pixel(unsigned i) { return first+(i/16)*lapis_scan::stride+(i%16)*4; }
 unsigned phy(unsigned i) { return 0xace4000+8192*(i==0 ? 4 : i==1 ? 0 : 1); }
@@ -64,14 +64,18 @@ bool BoardServices::quiet(bool initial)
     if (typer==~0u || (typer&31)<720/32) return false;
     unsigned masks[23]{}, owned[23]{};
     for (unsigned id:ids) masks[id/32]|=1u<<(id%32);
-    // Only the selected CCI and, during streaming, its PHY and lite0 pair
+    // The polling-only CRM grant cannot coexist with a live CRM IRQ.
+    if (policy.full && !probe) masks[153/32]|=1u<<(153%32);
+    // Only the selected CCI and, during streaming, its PHY and receiver pair
     // can generate expected pending events. Never clear a peer's interrupt.
     unsigned cci=slot==1 ? 459 : 458;
     owned[cci/32]|=1u<<(cci%32);
     if (!probe) {
         unsigned lane=slot==0 ? 154 : slot==1 ? 509 : 510;
         owned[lane/32]|=1u<<(lane%32);
-        owned[637/32]|=(1u<<(637%32))|(1u<<(638%32));
+        unsigned a=policy.full ? 463 : 637, b=policy.full ? 720 : 638;
+        owned[a/32]|=1u<<(a%32);
+        owned[b/32]|=1u<<(b%32);
     }
     for (unsigned i=0;i<23;++i) {
         if (!masks[i]) continue;
@@ -84,6 +88,10 @@ bool BoardServices::quiet(bool initial)
 void BoardServices::release()
 {
     if (!held) return;
+    if (fabricLease) {
+        policy.crm->releaseIfe2(fabricLease);
+        fabricLease=0;
+    }
     if (railLease) {
         policy.ldo.authority->release(railLease);
         railLease=0;
@@ -176,7 +184,11 @@ bool BoardServices::acquire(unsigned index,Grant &g)
     unsigned sampleSequence=0;
     railLease=policy.ldo.authority->acquire(0x8c2,0x3f);
     if (!railLease || !policy.ldo.authority->physical(railLease,false,sampleSequence)) return false;
-    if (!m.open(ife,0x2800) || !m.open(phy(index),8192) ||
+    if (policy.full) {
+        fabricLease=policy.crm->reserveIfe2();
+        if (!fabricLease) return false;
+    }
+    if (!Receiver{policy.full}.open(m) || !m.open(phy(index),8192) ||
         !m.open(SM8550_APPS_SMMU_BASE,SM8550_APPS_SMMU_SIZE) || !m.lock(Shared::smmu)) return false;
     BankWindow window(m,policy.acl.id1,policy.bank);
     sm8550_apps_smmu_domain d{};
@@ -195,7 +207,7 @@ bool BoardServices::acquire(unsigned index,Grant &g)
     if (!ok) return false;
     g={{arc&255,(arc>>8)&255,mx-1,0x60000001},d.bank,
        policy.settle(index),policy.lanes(index),true,true,true,true,true,false,
-       mm.address,ldo.address,policy.acl.id1,policy.ldo.authority,railLease,sampleSequence,d.slots[0],d.slots[1]};
+       mm.address,ldo.address,policy.acl.id1,policy.ldo.authority,railLease,sampleSequence,d.slots[0],d.slots[1],policy.full ? policy.crm : nullptr,fabricLease};
     return true;
 }
 
@@ -256,7 +268,17 @@ void BoardServices::dismiss(unsigned id)
 bool BoardServices::inspect(unsigned index)
 {
     if (probe || !token || slot!=index) return true;
-    // PixelOS camera.ko cam_ife_csid_lite_880_{rx,path}_irq_desc and
+    Receiver rx{policy.full};
+    unsigned ife=rx.csidBase(), bus=rx.busBase();
+    if (rx.full) {
+        if (!fabricLease || !policy.crm->clocksLive(fabricLease)) return report.fault=true;
+        report.vfeStatus |= m.get(rx.vfeBase()+0x44);
+        report.vfeTiming |= m.get(rx.vfeBase()+0x48);
+        report.fault |= (report.vfeStatus&0x7f1d0) || (report.vfeTiming&~0x300u);
+        report.secondary |= m.get(bus+0x2c);
+        report.fault |= report.secondary!=0;
+    }
+    // PixelOS camera.ko CSID880 RX and path descriptors and
     // csiphy_v2_2_0. Sample before W1C and never clear a peer's interrupt.
     report.top |= m.get(ife+0x7c);
     report.topErrors=report.top&0x1c0002u; // switch, vote down/up, line-buffer conflict
@@ -268,11 +290,11 @@ bool BoardServices::inspect(unsigned index)
     report.unexpectedLanes=(report.laneEot|report.laneSot)&(index==2 ? 14u : 0u);
     report.fault |= report.topErrors || report.unexpectedLanes || (report.rx & (1u<<10));
     report.rdi |= m.get(ife+0xec);
-    report.busStatus |= m.get(ife+0x1228);
-    report.imageSizeViolation |= m.get(ife+0x1270);
-    report.fault |= (report.busStatus&~liteDone) || report.imageSizeViolation;
-    report.violation |= m.get(ife+0x1264);
-    report.overflow |= m.get(ife+0x1268);
+    report.busStatus |= m.get(bus+0x28);
+    report.imageSizeViolation |= m.get(bus+0x70);
+    report.fault |= (report.busStatus&~rx.doneMask()) || report.imageSizeViolation;
+    report.violation |= m.get(bus+0x64);
+    report.overflow |= m.get(bus+0x68);
     constexpr unsigned rxErrors=0x03fff800u; // bits 11..25 incl ECC warning
     constexpr unsigned pathErrors=0x3f1c61e7u; // errors and drops, not SOF/EOF
     // CSID-lite 880 descriptors are separate from CSIPHY common status.

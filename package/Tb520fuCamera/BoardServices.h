@@ -7,7 +7,7 @@ namespace lapis_camera {
 struct ReceiverReport {
     unsigned slot, rx, rdi, violation, overflow, phy[11];
     unsigned maskedPhy[11], unknownPhy[11], errorPhy[11], benignPhy[11];
-    unsigned busStatus, imageSizeViolation;
+    unsigned vfeStatus, vfeTiming, secondary, busStatus, imageSizeViolation;
     unsigned top, topErrors, laneSot, laneEot, unexpectedLanes;
     unsigned laneOverflow, crc, ecc, eccWarning, unknownRx, unknownRdi;
     bool fault;
@@ -18,7 +18,7 @@ class BoardServices {
     unsigned token=0, slot=0, mx=0, arc=0;
     unsigned saved[256]{}, pixels[256]{};
     ReceiverReport report{};
-    unsigned railLease=0;
+    unsigned railLease=0, fabricLease=0;
     const char *stage="idle";
     bool held=false, probe=false;
     bool quiet(bool initial);

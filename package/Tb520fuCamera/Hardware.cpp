@@ -7,6 +7,7 @@
 namespace lapis_camera {
 namespace {
 constexpr unsigned cc=0xade0000, cpas=0xac13000, rsc=0x17a20000, tcs=rsc+0xd00;
+constexpr unsigned gdsc=cc+0x12054, top=0xacb6008, dual=0xacb6014;
 unsigned gpio(unsigned n) { return 0xf100000+n*4096; }
 unsigned cci(const Profile &p) { return 0xac15000+p.cci*4096; }
 unsigned phy(const Profile &p) { return 0xace4000+p.phy*8192; }
@@ -17,7 +18,11 @@ unsigned mclk(const Profile &p) { return cc+0x15000+p.mclk*28; }
 bool Hardware::allowed(unsigned a) const
 {
     if (!p || (a&3)) return false;
-    return a-cci(*p)<4096 || a-phy(*p)<8192 || a-0xaccb000<0x2800 ||
+    if (settle && (a-rx.csidBase()<0xa00 || a-rx.busBase()<0x80 ||
+                   a-rx.writerBase()<0x94 || a-rx.vfeBase()<0x100 ||
+                   (rx.full && (a==top || a==dual))))
+        return !rx.full || fullLive();
+    return a-cci(*p)<4096 || (settle && a-phy(*p)<8192) ||
         a==cc+0x132bc || a==cpas+0x5c || a==cpas+0x60 ||
         a==mclk(*p) || a==mclk(*p)+4 || a==mclk(*p)+24;
 }
@@ -25,13 +30,13 @@ unsigned Hardware::read32(unsigned a)
 {
     if (!allowed(a)) { poisoned=true; return ~0u; }
     unsigned value=m.get(a);
-    if (a==0xaccb000+0x1228 && (value&~liteDone)) {
+    if (a==rx.busBase()+0x28 && (value&~rx.doneMask())) {
         owner.receiverError(); // latch diagnostics before shutdown
         poisoned=true;
     }
     // Capture the event before Controller acknowledges the W1C status.
-    if (outstanding && a==0xaccb000+0x1228 && value!=~0u && (value&liteDone)) {
-        if (m.get(0xaccb000+0x1478)==wmTarget) {
+    if (outstanding && a==rx.busBase()+0x28 && value!=~0u && (value&rx.doneMask())) {
+        if (m.get(rx.writerBase()+0x78)==wmTarget) {
             outstanding=false;
             ownDone=true;
         } else poisoned=true; // retain DMA mappings until our own completion
@@ -40,8 +45,8 @@ unsigned Hardware::read32(unsigned a)
 }
 void Hardware::write32(unsigned a, unsigned v)
 {
-    if (!allowed(a)) { poisoned=true; return; }
-    if (a==0xaccb000+0x1400 && (v&1)) {
+    if (!allowed(a) || a==top || a==dual) { poisoned=true; return; }
+    if (a==rx.writerBase() && (v&1)) {
         // Mapping and PHY setup can outlive a good rail observation.
         owner.receiverArmed(); // after reset and W1C, before starting the writer
         if (!railReady() || faulted() || !dma.readyToWrite()) {
@@ -63,10 +68,11 @@ bool Hardware::claim(const Profile &v)
         return false;
     settle=lanes=0;
     if (!owner.enter(v,settle,lanes)) return false;
+    rx.full=settle && owner.ife2();
     unsigned data=sda(v);
     if (!m.open(0x126000,4096) || !m.open(cc,0x20000) || !m.open(cpas,4096) ||
         !m.open(cci(v),4096) ||
-        (settle && (!m.open(phy(v),8192) || !m.open(0xaccb000,0x2800))) ||
+        (settle && (!m.open(phy(v),8192) || !rx.open(m))) ||
         !m.open(rsc,0x10000) || !m.open(0x81c60000,0x20000) ||
         (settle && !m.open(SM8550_APPS_SMMU_BASE,SM8550_APPS_SMMU_SIZE)) ||
         !m.open(gpio(5),8) || !m.open(gpio(v.reset),8) || !m.open(gpio(100+v.mclk),8) ||
@@ -419,6 +425,58 @@ bool Hardware::cciPins(unsigned data, unsigned clk)
     return p && data==sda(*p) && clk==data+1 &&
         change(gpio(data),0x3ff,7) && change(gpio(clk),0x3ff,7);
 }
+// The IFE2 domain uses CFG_GDSCR power-up/down completion. CRM owns
+// the PLL5-even rate, RCG and branch votes, including the shared CSID.
+bool Hardware::fullLive() const
+{
+    if (!clocks2 || !owner.ife2()->clocksLive(owner.ife2Lease()) ||
+        (m.get(gdsc)&3) || (m.get(gdsc+4)&0x18000)!=0x10000) return false;
+    constexpr unsigned gates[]={0x12080,0x1208c,0x12098,0x13250,0x15100};
+    for (unsigned off:gates) if ((m.get(cc+off)&0x80000001)!=1) return false;
+    return (m.get(cc+0x12068)&0x80000003)==0 && (m.get(cc+0x1206c)&0x10371f)==0x601 &&
+           (m.get(cc+0x13238)&0x80000003)==0 && (m.get(cc+0x1323c)&0x10371f)==0x105;
+}
+bool Hardware::startFull()
+{
+    unsigned lease=owner.ife2Lease();
+    const unsigned state=m.get(gdsc);
+    if (!lease || domain2 || (state&3)!=1 ||
+        (m.get(gdsc+4)&0x18000)!=0x8000 || (m.get(cpas+0x60)&3)!=1) return false;
+    domain2=true;
+    m.put(gdsc,state&~1u);
+    if (!poll(gdsc+4,0x18000,0x10000)) return false;
+    clocks2=true;
+    if (!owner.ife2()->startIfe2(lease,466000000,400000000) || !fullLive()) return false;
+    // Only the reset route can be borrowed. No changes to other TOP slots.
+    if (m.get(top)!=1 || m.get(dual) || m.get(rx.csidBase()+0x204) ||
+        m.get(rx.csidBase()+0x500)) return false;
+    for (unsigned i=0;i<27;++i)
+        if (m.get(rx.vfeBase()+0xe00+256*i)&1) return false;
+    top2=true;
+    m.put(top,0x101);
+    return m.get(top)==0x101 && !m.get(dual);
+}
+bool Hardware::stopFull()
+{
+    if (!domain2) return true;
+    if (dma.pending() || outstanding || m.get(cpas+0x5c) || (m.get(cpas+0x60)&3)) return false;
+    if (top2) {
+        if (!fullLive() || m.get(dual)) return false;
+        unsigned value=m.get(top);
+        if (value==0x101) m.put(top,1);
+        else if (value!=1) return false;
+        if (m.get(top)!=1) return false;
+        top2=false;
+    }
+    if (clocks2 && !owner.ife2()->stopIfe2(owner.ife2Lease())) return false;
+    clocks2=false;
+    unsigned state=m.get(gdsc);
+    if (state&2) return false;
+    if (!(state&1)) m.put(gdsc,state|1);
+    if (!poll(gdsc+4,0x18000,0x8000)) return false;
+    domain2=false;
+    return true;
+}
 bool Hardware::route(unsigned n, unsigned clk)
 {
     if (!permitted() || n!=p->phy || clk!=p->mclk ||
@@ -427,7 +485,12 @@ bool Hardware::route(unsigned n, unsigned clk)
     if (!setRail(true)) return false;
     m.delay(1000);
     if (n==4 && !change(cpas+0x1e0,0x101,0)) return false;
-    const unsigned timer=0x150e4+n*32;
+    // CSI0 has no preceding CSID RX branch. Its timer is four bytes
+    // earlier than extrapolation from the CSI1..5 spacing.
+    const unsigned timer=n ? 0x150e4+n*32 : 0x150e0;
+    if (rx.full)
+        return source(0x1104c,0x105) && source(timer,0x105) &&
+               gate(timer+24) && gate(timer+28) && startFull();
     const unsigned roots[]={0x13238,0x1104c,timer,0x13000,0x13028};
     for (auto r:roots) if (!source(r,0x105)) return false;
     const unsigned gates[]={0x13250,timer+24,timer+28,0x13050,0x13024,0x13040,0x1304c,0x13018};
@@ -450,7 +513,7 @@ bool Hardware::drain()
     // A single WM target is submitted only once. No release based on a
     // disabled CFG alone, even when the sensor or IRQ path reported an error.
     for (unsigned i=0; outstanding && i<250; ++i) {
-        unsigned bus=read32(0xaccb000+0x1228);
+        unsigned bus=read32(rx.busBase()+0x28);
         if (bus==~0u) return false;
         if (outstanding) m.delay(50);
     }
@@ -466,12 +529,12 @@ bool Hardware::drain()
 bool Hardware::stopFabric()
 {
     if (!recoverRead() || (dma.pending() && !drain())) return false;
-    if (!restore(boundary)) return false;
+    if (!stopFull() || !restore(boundary)) return false;
     return !rail || setRail(false);
 }
 bool Hardware::relinquish(bool keepFrame)
 {
-    if (!recoverRead() || dma.pending() || rail || !restore(0) || (votes && !restoreVotes())) return false;
+    if (domain2 || !recoverRead() || dma.pending() || rail || !restore(0) || (votes && !restoreVotes())) return false;
     votes=false;
     if (keepFrame && !permitted()) return false;
     if (!keepFrame) dma.discard();

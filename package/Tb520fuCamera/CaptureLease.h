@@ -2,8 +2,21 @@
 #pragma once
 
 namespace lapis_camera {
-// The trusted provider must pin the entire voter set across sampling,
-// RPMh commands and discharge. An APSS enable read is not a physical sample.
+// CRM owns PLL5, RCG and branch programming. Reserve also pins the
+// shared TOP, CPAS and IFE2 GDSC. A failed start still requires stop.
+// The grant must remain valid for cleanup, even after a clock fault.
+struct Ife2Authority {
+    virtual unsigned reserveIfe2() = 0;
+    virtual bool startIfe2(unsigned lease,unsigned ifeHz,unsigned csidHz) = 0;
+    virtual bool clocksLive(unsigned lease) const = 0;
+    virtual bool stopIfe2(unsigned lease) = 0;
+    virtual void releaseIfe2(unsigned lease) = 0;
+protected:
+    ~Ife2Authority() = default;
+};
+
+// Pin every voter across sampling, RPMh transactions and discharge.
+// An APSS enable read cannot establish physical state.
 enum class RailState { unknown, discharged, regulated, transitioning, fault };
 struct RailSample {
     unsigned generation, sequence, ppid, consumers;

@@ -31,7 +31,7 @@ struct IOService {
             return failure!=prop5;
         }
         if (!strcmp(key,"PolicyBlockers")) {
-            assert(val==0x31);
+            assert(val==0x35);
             return failure!=prop2;
         }
         assert(!strcmp(key,"CameraSlots") && val==3);
