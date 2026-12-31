@@ -47,28 +47,39 @@ def decode(b):
     return raw, dt, b[4096:4096+n-len(dt)]
 
 
-def installer(src, candidate):
+def installer(src, candidate, slot_success_builtin=False):
     # Preserve the original UI and normal dual-boot flow. Load the local guard
     # by path since the bundled Python uses an isolated ._pth search path.
     s = src.decode("utf-8")
     i = s.index("def cmd_install_single(")
     j = s.index("def cmd_hook_boot(", i)
     f = s[i:j].replace("include_large=args.verify_all", "include_large=True")
-    f = f[:f.index("    adb = find_tool")] + '''    import runpy
+    note = (
+        "本候选含单系统 LUN 4 slot-successful 自动标记（待实机验证）；写入 boot 后 slot-successful 暂为 no、retry=7 属 ABL 正常行为。"
+        if slot_success_builtin else
+        "本候选为最小版本头修复（未内置自动 slot-successful 标记，连续重启 7 次后需注意 retry 计数耗尽）；写入 boot 后 slot-successful 暂为 no、retry=7 属 ABL 正常行为。"
+    )
+    f = f[:f.index("    adb = find_tool")] + f'''    import runpy
     checks = runpy.run_path(str(SCRIPTS_DIR / "lapis_boot_check.py"))
     guard = checks["guard"]
     devices = list_fastboot_devices(fb)
     if len(devices) != 1 or (args.serial and devices[0] != args.serial):
         raise InstallerError("需要唯一且已确认的 Bootloader Fastboot 设备。不会自动重启。")
     fb_serial = devices[0]
-    slot = guard(fb, fb_serial, args.slot, InstallerError)
+    pre_mode = "recover" if args.skip_macos_root else "install"
+    slot = guard(fb, fb_serial, args.slot, InstallerError, mode=pre_mode)
     print("开发候选版，未完成实机启动验证。失败后禁止循环重试。")
+    print({note!r})
+    if args.skip_macos_root:
+        print("无损恢复/仅更新 boot 模式：不擦除 metadata/userdata，不切槽，仅重写当前活动槽 boot。")
+        print("若此前从未进入过 5 秒菜单，首次开机请选第 2 项 First Boot / Reset Data；若曾初始化过数据盘则直接进第 1 项。")
 ''' + f[f.index("    update_only ="):]
-    verify = "    guard(fb, fb_serial, slot, InstallerError)\n"
-    f = f.replace("    if not update_only:", verify + "    if not update_only:", 1)
-    f = f.replace('    run_fastboot_stream(fb_base + ["flash", f"boot_', verify +
+    pre_verify = '    guard(fb, fb_serial, slot, InstallerError, mode=pre_mode)\n'
+    post_verify = '    guard(fb, fb_serial, slot, InstallerError, mode="post_flash")\n'
+    f = f.replace("    if not update_only:", pre_verify + "    if not update_only:", 1)
+    f = f.replace('    run_fastboot_stream(fb_base + ["flash", f"boot_', pre_verify +
                   '    run_fastboot_stream(fb_base + ["flash", f"boot_')
-    f = f.replace("    if not args.no_reboot:", verify + "    if not args.no_reboot:")
+    f = f.replace("    if not args.no_reboot:", post_verify + "    if not args.no_reboot:")
     f = f[:f.index('        print("  - 以后想换回')] + f[f.index('        run_fastboot_stream(fb_base + ["reboot"])'):]
     require(f.count("guard(fb,") == 4, "incomplete guards")
     text = (s[:i] + f + s[j:]).replace(check["SINGLE"], candidate)
