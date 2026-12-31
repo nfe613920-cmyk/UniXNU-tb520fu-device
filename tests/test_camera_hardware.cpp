@@ -268,6 +268,7 @@ struct ModelBus final : Machine, Owner, RailAuthority {
                 assert(regs[own+0x50]==0x400a0);
                 if (regs[own+0x2c]==7) {
                     assert(regs[own+0x68]==0x400a4 && regs[own+0x6c]==1);
+                    assert(regs[own+0x3c]==7 && regs[own+0x54]==880);
                     vrm=1; powered=true;
                 } else {
                     assert(!vrm && regs[own+0x2c]==3);
@@ -842,12 +843,19 @@ static void boardChecks()
     // together. Probe has no PHY or bank authorization even in this model.
     constexpr unsigned baseline=0x60004040;
     b.regs[ife+0x9c]=0;
-    for (unsigned i=0;i<3;++i) for (unsigned step=0;step<11;++step) {
+    for (unsigned i=0;i<3;++i) for (unsigned step=0;step<13;++step) {
         bool probing=step==0;
         auto policy=probing ? BoardPolicy::platform() : BoardPolicy::model(b);
         if (step==1) policy.phyBenign[10]=0x40; // synthetic classification only
         assert(policy.ready(false) && policy.ready()!=probing);
         ModelBus bus(i,step==3 ? releaseBusy : good);
+        // Model both disabled 880 mV profiles seen in Android. Sysfs
+        // mode is not proof of the APSS vote, so test both initial votes.
+        if (step>=11) {
+            bus.modeVote=step==11 ? 4 : 7;
+            bus.mvVote=880;
+        }
+        const unsigned originalMode=bus.modeVote, originalMv=bus.mvVote;
         b.low=step==4;
         b.dischargeFailure=step==5;
         b.loseOnDone=step==6;
@@ -878,9 +886,9 @@ static void boardChecks()
             const unsigned chips[]={0x13a0,0x13a2,0xeb52};
             assert(id.slot==i && id.chip==chips[i] && id.vendor==(i==1 ? 11 : 0));
             assert(id.module==id.chip+id.vendor);
-        } else if (step==1) {
+        } else if (step==1 || step>=11) {
             assert(result==Result::ok && bus.cpu && bus.polls==1 && hw.data());
-            assert(concrete.errors().phy[10]==0x40 && !concrete.errors().unknownPhy[10]);
+            assert(concrete.errors().phy[10]==(step==1 ? 0x40u : 0u) && !concrete.errors().unknownPhy[10]);
             b.regs[status]=0;
             auto fmt=Raw10::mode(i);
             uint16_t row[2105]{};
@@ -935,8 +943,9 @@ static void boardChecks()
         }
         assert(!bus.allocations && !b.opened && !bus.opened && !bus.irqOn && bus.mm0==baseline);
         assert(!bus.vrm && !b.heldRail && !hw.data());
-        assert(probing || (bus.railReads>=5 && bus.releases==1 && bus.restores));
-        assert(bus.modeVote==4 && bus.mvVote==904);
+        assert(probing || (bus.railReads>=5 && bus.releases==1));
+        if (!probing) assert(step==12 ? !bus.restores : bus.restores>0);
+        assert(bus.modeVote==originalMode && bus.mvVote==originalMv);
         b.low=b.loseBeforeStart=false;
         LapisDisplayWriter resumed;
         assert(resumed);
@@ -1011,7 +1020,7 @@ static void boardChecks()
     }
     puts("Six-PHY exclusion, physical rail failure/retry, bank filtering and three RAW10 pixel ramps passed");
     puts("MM0 zero/max, stale IRQ, missing or changing votes, rollback retry and LDOI2 veto passed");
-    puts("Integrated three probes and three RAW10 frames, unknown PHY veto, RPMh retry and GOP release passed");
+    puts("Integrated three probes and nine RAW10 frames (including idle/fast 880 mV), unknown PHY veto, RPMh retry and GOP release passed");
     printf("Board services: GOP readback, edge timeout/wrap, votes, bank exclusion and 58 receiver faults and 88 PHY bit injections passed\n");
 }
 struct DiagnosticModel {

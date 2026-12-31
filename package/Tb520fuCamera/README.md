@@ -1,4 +1,4 @@
-# TB520FU 三摄控制（dev，B-181）
+# TB520FU 三摄控制（dev，B-182）
 
 开发验证内核已离线链接相机和只读 IOKit 登记服务。未在实机运行，没有开机探测、采集或应用预览。只支持 HA2437CC 上 Android 相机服务加载的这组三个模组。其他批次不要直接使用。
 
@@ -21,7 +21,7 @@
 从工作区根运行，选择新的输出目录。第一步需要 B165/dlkm/lib/modules/ 下的 camera.ko 和 qti-ocp-notifier.ko、本地 CamX、build/PixelOS-1128/vendor_boot.img 与 liblz4.so.1。后两步使用现有 dual 目录的 dev XNU 目标、编译记录和链接归档。
 
 ```bash
-out=build/tb520fu-dev/B181-check
+out=build/tb520fu-dev/B182-check
 bash work/tb520fu/tests/check_camera.sh "$out"
 python3 -B work/tb520fu/tests/build_camera_objects.py "$out"
 python3 -B work/tb520fu/tests/link_camera_kernel.py "$out"
@@ -177,3 +177,11 @@ python3 -B work/tb520fu/tests/check_camera_firmware.py "$fw"
 - 本机 B-039 wifi2/boot2.log 与 boot3.log 实测 ID0/1/2 为 0x4c017e6b/0x60000047/0x5111，107 个流匹配槽、71 个 bank、128 个全局寄存器页、36 位物理地址。历史 Android 日志独立印证前两项。LapisSmmu.h 固定该几何，排除低 5 和高 8 个 bank，拒绝不匹配的 ID、地址与槽号。旧测试 bank 71 越界。新模型仅模拟 bank 62、INTID 375、ASID 190，生产策略没有授权任何 bank。
 - 依据 B-142、firmware/dualboot/sm8650_stream.h 与 ArmSmmu4KContext，停流、撤路由、禁用和 TLB 同步后保留 Stage-1 属性 0x1f300/1，避免写 CBAR.TYPE=0。再次采集要求原 FrameDomain 所有权并比对禁用态、ACTLR、TCR、MAIR 和两个 TTBR。SMMU 启动期预留持续有效。33 项复用冲突注入均在提交 DMA 和写 SMMU 前被拦截。另测保留 bank、旧布局、邻接 bank、外来 Stage-1 及 Iris 通用分配器。内核编译和复现命令沿用 B-180。
 - ProbeBlockers=0，PolicyBlockers=0x31。生产 RAW10 仍关闭。不得从 Android 的驱动绑定、故障 IRQ、历史日志或模拟 bank 推导 XPU 授权。
+
+## B-182　Android 手动切换镜头（2026-12-31）
+
+- HA2437CC 同一启动，用户操作相机。内核日志覆盖 13 次启停。后摄 GC13A0 走 PHY4，11 次启动，速率字段 1180800000（7 次）或 604800000（4 次）。前摄 GC13A2 走 PHY0，2 次启动，1190400000。两者均为 DPHY、lane_assign 0x3210、lane_enable 0xd5、Settletime 5200000000（26）。未见 SC202CS 或 PHY1 启动。
+- 416 次非原子采样（uptime 80272.92–80438.79，最大间隔 1.78 秒，首次开流在采样前）。pm_v8_l2 软件设定 880000 µV。后摄对应 148 次 fast/1/37900 µA，前摄 176 次 fast/1/32000 µA，另 92 次 idle/0/0，最后连续停用逾 32 秒。请求负载与 DT 一致，不能排除短暂重叠或其他执行环境投票。PHY1 的 32200 µA 仅来自 DT，PHY2/3/5 也用相同负载。
+- 基线至结束 PHY4/0 IRQ 增量 13/2，其他 PHY 为零。CSID2 增加 31170，Lite0 为零。可见分配日志指向 Single IFE[2]，不能验证本驱动的 IFE-lite0。保留日志中有 9 条停流附近 ISP evt:1 告警及 1 条 ICP 调度延迟，未见 CSIPHY 错误位快照。不能按 IRQ 数分类。
+- IFE 始终显示 IOMMU group 43 DMA。Apps SMMU bank 0–44 的故障 IRQ 注册集合未变，计数均为零，无法确定 IFE 所用 bank 或 XPU 许可。PolicyBlockers 仍为 0x31，真实 RAW10 关闭。
+- 构建检查六路供电顺序、负载和 30000 µA 模式阈值。模拟三摄各从 880 mV 低功耗和高性能两种初始票采集，检查关闭后精确恢复，原票相同则不重复写入。未把 Android 软件状态作为硬件授权。

@@ -67,10 +67,16 @@ if python3 -B "$dev/scripts/lapis-camera.py" "$vendor" "$out/bad-irq.dtb" "$out/
     exit 1
 fi
 grep -q 'ValueError: SMMU bank interrupt mismatch' "$out/irq.err"
-for case in mm0 ldoi2 handoff channel tbu peer cci2 sfe extra; do
+for case in mm0 ldoi2 mode load rails handoff channel tbu peer cci2 sfe extra; do
     bad="$out/bad-$case.dtb"
     cp "$dtb" "$bad"
     case "$case" in
+        mode) fdtput -t u "$bad" /soc/rsc@17a00000/drv@2/rpmh-regulator-ldoi2 qcom,mode-threshold-currents 0 33000
+              reason="LDOI2 mode policy" ;;
+        load) fdtput -t u "$bad" /soc/qcom,csiphy1@ace6000 rgltr-load-current 0 18000 32000
+              reason="LDOI2 PHY load" ;;
+        rails) fdtput -t s "$bad" /soc/qcom,csiphy4@acec000 regulator-names gdscr csi-vdd-0p9 csi-vdd-1p2
+               reason="LDOI2 PHY load" ;;
         peer) fdtput -t u "$bad" /soc/qcom,csiphy5@acee000 interrupts 0 90 1
               reason="Titan peer interrupt mismatch" ;;
         cci2) fdtput -t u "$bad" /soc/qcom,cci2@ac17000 interrupts 0 427 1
@@ -95,7 +101,7 @@ for case in mm0 ldoi2 handoff channel tbu peer cci2 sfe extra; do
     fi
     grep -q "ValueError: $reason" "$out/$case.err"
 done
-echo 'Wrong TCS2 channel, MM0 owner, LDOI2 voltage, camera TBU and SMMU handoff rejected'
+echo 'Wrong TCS2 channel, MM0 owner, LDOI2 voltage/mode/load/order, camera TBU and SMMU handoff rejected'
 mkdir "$out/bad"
 touch "$out/bad/com.qti.sensormodule.lapis_lce_gc13a0_main.bin"
 if python3 -B "$dev/scripts/lapis-camera.py" "$out/bad" "$dtb" "$out/bad.inc" 2>"$out/module.err"; then

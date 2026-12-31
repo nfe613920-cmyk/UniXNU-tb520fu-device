@@ -99,6 +99,9 @@ def check_tree(dtb):
         require(get(child, "regulator-min-microvolt") == [volts], child)
         supplies[prop] = get(child, "phandle")
         if index == 2:
+            require(get(rail, "qcom,supported-modes") == [2, 4] and
+                    get(rail, "qcom,mode-threshold-currents") == [0, 30000] and
+                    get(child, "qcom,init-mode") == [4], "LDOI2 mode policy")
             require(get(child, "regulator-name", "s") == ["pm_v8_l2"] and
                     get(child, "regulator-max-microvolt") == [912000] and
                     get(child, "qcom,init-voltage") == [volts] and get(child, "qcom,set") == [3] and
@@ -114,6 +117,12 @@ def check_tree(dtb):
         path = f"/soc/qcom,csiphy{phy}@{0xace4000+0x2000*phy:x}"
         require(get(path, "cell-index") == [phy] and get(path, "interrupts") == [0, spi, 1]
                 and get(path, "csi-vdd-0p9-supply") == l2, "LDOI2 shared PHY")
+        # The Android request is indexed by regulator name. It explains
+        # fast mode, but cannot establish physical current or ownership.
+        load = (32000, 32200, 32200, 32200, 37900, 32200)[phy]
+        require(get(path, "regulator-names", "s") == ["gdscr", "csi-vdd-1p2", "csi-vdd-0p9"] and
+                get(path, "rgltr-load-current") == [0, 18600 if phy == 4 else 18000, load],
+                "LDOI2 PHY load")
     tree = subprocess.check_output(["dtc", "-q", "-q", "-q", "-I", "dtb", "-O", "dts", dtb], text=True)
     users = [name for name, value in re.findall(r"([\w,.-]+-supply) = <(0x[0-9a-f]+)>;", tree)
              if int(value, 16) == l2[0]]
