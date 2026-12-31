@@ -27,6 +27,9 @@ UFS_PATCHES = (
     'patches/ufs/0001-sm8650-ufshc-and-partition-override.patch',
     'patches/ufs/0002-guard-lapis-display-bank.patch',
 )
+PROD_UFS_PATCHES = UFS_PATCHES + (
+    'patches/ufs/0003-single-os-slot-success.patch',
+)
 
 
 def sha(path):
@@ -283,7 +286,7 @@ OSDefineOperatorMethods(IOBlockStorageDevice)
              '-DNATIVE_VERIFIED_BLOCK_MULTI_POLICY=1', '-DNATIVE_VERIFIED_POLICY_HANDOFF=1',
              '-include', str(osx)]
 
-    patches = [device / rel for rel in UFS_PATCHES]
+    patches = [device / rel for rel in PROD_UFS_PATCHES]
     objects = []
     with tempfile.TemporaryDirectory(prefix='tb520fu-ufs-stage-') as tmp:
         stage = Path(tmp) / 'ShengUfs'
