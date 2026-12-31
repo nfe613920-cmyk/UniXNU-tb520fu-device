@@ -1,0 +1,99 @@
+Subject: [PATCH] tb520fu: opt-in single-OS LUN 4 active boot slot successful marker
+
+When tb520fu-mark-slot-ok=1 is set and NativeUfs is running in single-OS
+userdata mode (not dual-boot macos/macos_data and not isolated B-186),
+mark the active boot_<slot> entry on UFS LUN 4 Primary+Backup GPT with
+PART_ATT_SUCCESSFUL_BOOT (bit 54) once macOS root preparation succeeds.
+This prevents ABL FindBootableSlot from decrementing retry-count down to
+zero and marking the slot unbootable after 7 single-OS boots.
+
+diff --git a/NativeUfs.cpp b/NativeUfs.cpp
+index a0494af..b191001 100644
+--- a/NativeUfs.cpp
++++ b/NativeUfs.cpp
+@@ -46,6 +46,7 @@
+ #include "CompletionWait.h"
+ #include "SmmuTakeover.h"
+ #include "WriteBooster.h"
++#include "SlotSuccess/LapisSlotSuccess.h"
+ 
+ static UfsRootDiagnostics gRootDiagnostic;
+ static bool gRootDiagnosticEnabled;
+@@ -3656,6 +3657,77 @@ bool NativeUfs::startRoot (IOService *provider)
+                           "root window preparation failed");
+     return false;
+   }
++  uint32_t markSlotOk = 0;
++  if (PE_parse_boot_argn ("tb520fu-mark-slot-ok", &markSlotOk, sizeof (markSlotOk)) && markSlotOk == 1 &&
++      gRootPartitionName && strcmp (gRootPartitionName, "userdata") == 0 &&
++      (!gDataPartitionName || gDataPartitionName[0] == '\0' || strcmp (gDataPartitionName, "userdata") == 0)) {
++    struct Lun4GptIo {
++      bool ready () {
++        for (unsigned attempt = 0; attempt < 4; ++attempt) {
++          bool pooled = false;
++          const UfsSlot slot = hostSlotTake (&pooled);
++          const uint8_t tur[6] = { 0, 0, 0, 0, 0, 0 };
++          uint32_t scsi = 0;
++          const IOReturn st = hostScsiDir (slot, 4, tur, 6, 0, 0, 200000, &scsi);
++          hostSlotGive (slot, pooled);
++          if (st == kIOReturnSuccess) return true;
++          if (gHost.poisoned) return false;
++          IOSleep (10);
++        }
++        return false;
++      }
++      bool readBlock (uint64_t lba, uint8_t *dst4k) {
++        return hostRead4k (4, lba, 1, dst4k) == kIOReturnSuccess;
++      }
++      bool writeBlock (uint64_t lba, const uint8_t *src4k) {
++        if (!gHost.ready || !src4k || lba > 0xffffffffULL) return false;
++        bool pooled = false;
++        const UfsSlot slot = hostSlotTake (&pooled);
++        memcpy (slot.data, src4k, 4096U);
++        const uint8_t cdb[10] = {
++          0x2a, 0x08,
++          uint8_t (lba >> 24), uint8_t (lba >> 16), uint8_t (lba >> 8), uint8_t (lba),
++          0, 0, 1, 0
++        };
++        uint32_t scsi = 0;
++        IOReturn st = kIOReturnError;
++        for (unsigned attempt = 0;; ++attempt) {
++          st = hostScsiDir (slot, 4, cdb, 10, 1, 4096U, 15000000, &scsi);
++          if (!hostRetryable (st, scsi, attempt)) break;
++        }
++        hostSlotGive (slot, pooled);
++        return st == kIOReturnSuccess;
++      }
++      bool sync () {
++        if (!gHost.ready) return false;
++        bool pooled = false;
++        const UfsSlot slot = hostSlotTake (&pooled);
++        const uint8_t cdb[10] = { 0x35 };
++        uint32_t scsi = 0;
++        IOReturn st = kIOReturnError;
++        for (unsigned attempt = 0;; ++attempt) {
++          st = hostScsiDir (slot, 4, cdb, 10, 0, 0, 10000000, &scsi);
++          if (!hostRetryable (st, scsi, attempt)) break;
++        }
++        hostSlotGive (slot, pooled);
++        return st == kIOReturnSuccess;
++      }
++    } lun4Io;
++    auto *ws = static_cast<lapis_slot_success::Workspace *> (IOMalloc (sizeof (lapis_slot_success::Workspace)));
++    if (!ws) {
++      IOLog ("NativeUfs: single-os slot-success skipped (oom)\n");
++    } else if (!lun4Io.ready ()) {
++      IOLog ("NativeUfs: single-os slot-success skipped (lun4-not-ready)\n");
++      IOFree (ws, sizeof (lapis_slot_success::Workspace));
++    } else {
++      const lapis_slot_success::Result sr = lapis_slot_success::markActiveBootSlotSuccessful (lun4Io, *ws);
++      IOLog ("NativeUfs: single-os slot-success status=%s slot=%c old=0x%llx new=0x%llx writes=%u\n",
++             lapis_slot_success::statusName (sr.status), sr.slot,
++             static_cast<unsigned long long> (sr.oldAttr),
++             static_cast<unsigned long long> (sr.newAttr), sr.writes);
++      IOFree (ws, sizeof (lapis_slot_success::Workspace));
++    }
++  }
+   return true;
+ }
+ 
