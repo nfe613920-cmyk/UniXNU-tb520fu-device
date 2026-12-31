@@ -125,8 +125,8 @@ int main(int argc, char **argv) {
     assert(c.io(seed, false, (pages - 1) * 4096, 4096, ops) == 4096);
     for (int i=0; i<4096; ++i) assert(ops.buffer[i] == 0xd5);
     assert(!memcmp(saved, seed.page[0], 4096));
-    printf("512 MiB exhausted after %llu pages, writes refused and reads retained\n",
-           (unsigned long long)pages);
+    printf("%u MiB exhausted after %llu pages, writes refused and reads retained\n",
+           Cow::limit >> 20, (unsigned long long)pages);
     c.clear(ops);
     assert(!ops.live && !c.exhausted);
     transport();

@@ -27,12 +27,13 @@ inline bool allowed(const uint8_t *p, unsigned direction, uint32_t bytes) {
 }
 
 // Serialized by NativeRamBlock's gate. Each leaf covers 2 MiB. Charge the
-// entire index as well as private pages against a fixed 512 MiB budget.
+// entire index as well as private pages against a fixed 1536 MiB budget
+// (B-199 live boot proved 512 MiB exhausts during first-boot bootinstalld).
 struct Cow {
     static constexpr uint64_t size = 128ULL << 30;
     static constexpr unsigned roots = size >> 21;
     static constexpr unsigned indexBytes = roots * sizeof(uint8_t **);
-    static constexpr unsigned limit = 512U << 20;
+    static constexpr unsigned limit = 1536U << 20;
     uint8_t ***root = nullptr;
     unsigned used = 0;
     bool exhausted = false;
