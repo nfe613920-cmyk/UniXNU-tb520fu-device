@@ -9,6 +9,7 @@
 - **单次临时引导结果**：`Sending 'boot.img' (1732 KB) OKAY [0.041s]`、`Booting OKAY [10.151s]`（退出码 0，无 `Invalid Parameter`）；Windows 临时副本已立即清理。
 - **自动重启与槽位只读回读**（`17:48:12`–`17:48:21`）：`B-157 OK - Restart` 12 秒超时后自动重启，直接经 B-148 v3 双系统菜单回到 PixelOS Android `_a`（未落入 Fastboot）；`sys.boot_completed=1`、`bootanim=stopped`、新 `boot_id=b283575c-2774-43c3-a6de-67353f93f424`（较前次 `3924fb80...` 变更），19 分区 `sda17/18/19` 完好；只读直读 LUN 4 `/dev/block/sde` GPT 确认 `boot_a` 属性保持 **`0x006f000000000000`（`prio=3 active=1 retry=5 successful=1 unbootable=0`）** 逐位未变，`boot_b` 保持 `0x0002000000000000`。
 - **边界说明**：本次实机已证实 `os_version` 头字段缺失正是 `HA2437CC`（ZUXOS .186 ABL + `vbmeta flags=3`）临时引导报错及置位 `unbootable` 的直接根因。禁止在 19 分区日用机刷写单系统；外部故障机的无损仅更新 `boot_a` 恢复及 `LapisSlotSuccess` 在真机 XNU EL1 写 LUN 4 GPT / 8+ 次重启闭环，尚待故障机或独立测试机实测确认。
+- **独立无损仅更新 `boot` 恢复补丁包**：新增 `scripts/recover_single_boot.py`、`scripts/build-lapis-bootonly-patch.py` 与 `tests/check_lapis_bootonly_patch.py`，只读复用原发布包 `fastboot.exe` 与内置 Windows Python 3.12（不含 ADB/TWRP，脚本内零 `erase`/`userdata`/`metadata`/`set_active`），封装 `B191/slot-verified/single/boot/macos-single-boot.img`（`8c37a354...`，含 `0x1c0001a4` 与失败关闭 `LapisSlotSuccess`）为独立可重复构建 ZIP：`TB520FU-B192-BootOnly-Recovery.zip`（95,054,866 B，两次独立打包 SHA-256 一致 `fc89cfc1b8502530e53cadb9877a006e56a959e1dfd961ac430b48f3f5e6d76d`），WSL 与 Windows 解压内置 `python.exe`（含空格括号路径 + `cmd.exe` `.bat`）8 项离线回归全通过。
 
 ## B-191（2026-12-31）
 
