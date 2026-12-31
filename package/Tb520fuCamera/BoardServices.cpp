@@ -270,7 +270,7 @@ bool BoardServices::inspect(unsigned index)
     report.rdi |= m.get(ife+0xec);
     report.busStatus |= m.get(ife+0x1228);
     report.imageSizeViolation |= m.get(ife+0x1270);
-    report.fault |= (report.busStatus&busErrors) || report.imageSizeViolation;
+    report.fault |= (report.busStatus&~liteDone) || report.imageSizeViolation;
     report.violation |= m.get(ife+0x1264);
     report.overflow |= m.get(ife+0x1268);
     constexpr unsigned rxErrors=0x03fff800u; // bits 11..25 incl ECC warning
@@ -289,6 +289,8 @@ bool BoardServices::inspect(unsigned index)
         report.phy[i] |= v;
         // Unknown transitions are not classified as PHY errors. Withhold
         // the frame until a per-bit decoder proves they are benign.
+        // Record disabled sources separately. They still veto the frame.
+        report.maskedPhy[i] |= v & ~BoardPolicy::phyEnable(i);
         report.unknownPhy[i] |= v & ~(policy.phyError[i]|policy.phyBenign[i]);
         report.errorPhy[i] |= v&policy.phyError[i];
         report.benignPhy[i] |= v&policy.phyBenign[i];

@@ -771,12 +771,12 @@ static void boardChecks()
     s.dismiss(s.cookie,8);
     assert(b.regs[first]==0xff010203 && b.regs[first+4]==0x12345678);
     s.release(s.cookie);
-    for (unsigned i=0;i<3;++i) for (unsigned j=0;j<17;++j) {
+    for (unsigned i=0;i<3;++i) for (unsigned j=0;j<18;++j) {
         unsigned phy=(i==0 ? 0xacec000 : i==1 ? 0xace4000 : 0xace6000);
         const unsigned a[]={ife+0x9c,ife+0xec,ife+0x1264,ife+0x1268,phy+0x10b0,ife+0x9c,ife+0x9c,ife+0x9c,ife+0xec,
-                            ife+0x7c,ife+0x7c,ife+0x7c,ife+0x7c,ife+0x1228,ife+0x1228,ife+0x1228,ife+0x1270};
+                            ife+0x7c,ife+0x7c,ife+0x7c,ife+0x7c,ife+0x1228,ife+0x1228,ife+0x1228,ife+0x1270,ife+0x1228};
         const unsigned v[]={1<<19,1<<14,1,1,2,0x7c000,1<<20,1u<<31,1u<<31,2,1<<18,1<<19,1<<20,
-                            0x80000002,0x40000002,0x10000002,1};
+                            0x80000002,0x40000002,0x10000002,1,0x4002};
         assert(s.reserve(s.cookie,i,g) && s.present(s.cookie,10,dot,16));
         assert(g.settle==(i==2 ? 20 : 26) && g.lanes==(i==2 ? 0x81 : 0xd5));
         b.regs[ife+0xec]=24;
@@ -810,6 +810,8 @@ static void boardChecks()
         bool known=word==0 && bit==2;
         assert(board.errors().errorPhy[word]==(known ? bit : 0));
         assert(board.errors().unknownPhy[word]==(known ? 0 : bit));
+        unsigned disabled=word==2 ? 4 : word==4 ? 128 : word==7 ? 16 : 0;
+        assert(board.errors().maskedPhy[word]==(bit&disabled));
         assert(!board.errors().benignPhy[word]);
         b.regs[address]=0;
         s.dismiss(s.cookie,10);
@@ -908,8 +910,13 @@ static void boardChecks()
                 b.regs[status]=0;
             }
             if (step==9 || step==10) {
-                assert(result==Result::cleanup && !bus.vrm && b.heldRail && bus.releases==1);
-                assert(sensor.stop()==Result::cleanup && bus.releases==1 && !hw.data());
+                assert(result==Result::cleanup && b.heldRail);
+                if (step==9) {
+                    // The post-DMA vote check discarded the buffer before
+                    // rollback. Retry may disable but cannot undo drift.
+                    assert(bus.vrm && !bus.releases && !bus.allocations);
+                } else assert(!bus.vrm && bus.releases==1);
+                assert(sensor.stop()==Result::cleanup && !bus.vrm && bus.releases==1 && !hw.data());
                 if (step==9) {
                     assert(!bus.restores && bus.mvVote==896);
                     bus.mvVote=880;
@@ -1021,7 +1028,7 @@ static void boardChecks()
     puts("Six-PHY exclusion, physical rail failure/retry, bank filtering and three RAW10 pixel ramps passed");
     puts("MM0 zero/max, stale IRQ, missing or changing votes, rollback retry and LDOI2 veto passed");
     puts("Integrated three probes and nine RAW10 frames (including idle/fast 880 mV), unknown PHY veto, RPMh retry and GOP release passed");
-    printf("Board services: GOP readback, edge timeout/wrap, votes, bank exclusion and 58 receiver faults and 88 PHY bit injections passed\n");
+    printf("Board services: GOP readback, edge timeout/wrap, votes, bank exclusion and 61 receiver faults and 88 PHY bit injections passed\n");
 }
 struct DiagnosticModel {
     explicit DiagnosticModel(const BoardPolicy &policy) { assert(!policy.ready()); }

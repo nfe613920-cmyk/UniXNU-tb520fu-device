@@ -38,21 +38,33 @@ def modules(path, digest):
         name = data[pos+110:pos+109+length]
         pos = (pos+110+length+3) & ~3
         if name in (b"lib/modules/arm_smmu.ko", b"lib/modules/rpmh-regulator.ko",
-                    b"lib/modules/qnoc-pineapple.ko"):
+                    b"lib/modules/qnoc-pineapple.ko", b"lib/modules/camcc-pineapple.ko"):
             result[bytes(name).split(b"/")[-1]] = data[pos:pos+size]
-            if len(result) == 3:
+            if len(result) == 4:
                 return result
         pos += size
-    raise SystemExit("Missing SMMU, RPMh or NoC module")
+    raise SystemExit("Missing SMMU, RPMh NoC or CAMCC module")
 
 
 images = modules("build/PixelOS-1128/vendor_boot.img",
                  "f5ae604b0d21ad2b9c99f83018add5c394c6053237fc34393366972698ec7944")
 if len(sys.argv) == 2:
     zux = modules(sys.argv[1], "a1a498b554849f02deec15fb5db4dd93af4d02c9d2950ab3cba9931f708bfe70")
-    for name in (b"arm_smmu.ko", b"rpmh-regulator.ko"):
+    for name in (b"arm_smmu.ko", b"rpmh-regulator.ko", b"camcc-pineapple.ko"):
         check(images[name] == zux[name], "Different ZUXOS driver: " + name.decode())
     print("PixelOS and ZUXOS arm_smmu and rpmh-regulator are byte-identical.")
+cam = images[b"camcc-pineapple.ko"]
+check(hashlib.sha256(cam).hexdigest() ==
+      "ed6909b15337d438920fc0c1b12b8d7cd751e76c90c9317f5a3bc69df462afae", "Unexpected CAMCC")
+for base, reg in ((0x2098, 0x1208c), (0x3420, 0x13250), (0x34d8, 0x15100),
+                  (0x4420, 0x12080), (0x44d8, 0x12098)):
+    check(struct.unpack_from("<II", cam, 0x5198+base+0x48) == (reg, 1), "IFE2 gate")
+for base, cmd, table, rates in ((0x7f28, 0x13238, 0x1870, (400, 480)),
+                                (0x83f0, 0x12068, 0x20c0, (466, 594, 675, 785))):
+    check(struct.unpack_from("<I", cam, 0x5198+base)[0] == cmd and
+          all(struct.unpack_from("<Q", cam, 0x1400+table+24*i)[0] == rate*1000000
+              for i, rate in enumerate(rates)), "IFE2 clock source")
+print("Verified CSID and IFE2 gates and rates. No clock ownership inferred.")
 rpmh = images[b"rpmh-regulator.ko"]
 check(hashlib.sha256(rpmh).hexdigest() ==
       "44185cad5ccbf4bec67e6da43526d7751841e0f04844805562f52fe57cbbd68e", "Unexpected RPMh")

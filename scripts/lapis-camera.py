@@ -37,6 +37,28 @@ def check_tree(dtb):
         require(get(path, "reg")[:2] == [address, length], path)
     require(get("/soc/qcom,ife-lite0@acca000", "status", "s") == ["ok"], "IFE-lite0")
     require(get("/soc/qcom,ife-lite0@acca000", "compatible", "s") == ["qcom,vfe-lite880"], "IFE version")
+    # HA2437CC Android preview uses separate CSID2, shared TOP and VFE2
+    # windows. In particular the CSID2 unit address is not its RX base.
+    rx = "/soc/qcom,csid2@acbb000"
+    vfe = "/soc/qcom,ife2@ac80000"
+    domain = "/soc/qcom,gdsc@adf2054"
+    cc = get("/soc/clock-controller@ade0000", "phandle")
+    for node, version, windows, clocks, rates in (
+            (rx, "csid880", [0xacbc000, 0xd00, 0xacb6000, 0x1000], [51, 50, 52],
+             [400000000, 0, 0] + [480000000, 0, 0]*4),
+            (vfe, "vfe880", [0xac80000, 0xf000, 0xac19000, 0xac80], [78, 77, 76, 23],
+             [v for rate in (466, 594, 675, 785, 785) for v in (0, rate*1000000, 0, 0)])):
+        require(get(node, "compatible", "s") == ["qcom," + version] and
+                get(node, "cell-index") == [2] and get(node, "status", "s") == ["ok"] and
+                get(node, "reg") == windows and get(node, "rt-wrapper-base") == [0x62000],
+                "IFE2 receiver windows")
+        require(get(node, "clocks") == [v for index in clocks for v in (*cc, index)] and
+                get(node, "clock-rates") == rates, "IFE2 clocks")
+    require(get(domain, "reg") == [0xadf2054, 4] and get(domain, "status", "s") == ["ok"] and
+            get(domain, "regulator-name", "s") == ["cam_cc_ife_2_gdsc"] and
+            get(vfe, "ife2-supply") == get(domain, "phandle") and
+            get(domain, "parent-supply") == get(vfe, "gdsc-supply") == get(rx, "gdsc-supply"),
+            "IFE2 GDSC")
     cpas = "/soc/qcom,cam-cpas@ac13000"
     require(get(cpas, "clock-names-option", "s")[0] == "cam_icp_clk" and
             get(cpas, "clock-rates-option")[0] == 400000000, "CPAS ICP clock")

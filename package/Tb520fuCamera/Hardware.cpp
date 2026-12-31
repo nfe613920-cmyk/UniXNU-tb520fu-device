@@ -25,12 +25,12 @@ unsigned Hardware::read32(unsigned a)
 {
     if (!allowed(a)) { poisoned=true; return ~0u; }
     unsigned value=m.get(a);
-    if (a==0xaccb000+0x1228 && (value&busErrors)) {
+    if (a==0xaccb000+0x1228 && (value&~liteDone)) {
         owner.receiverError(); // latch diagnostics before shutdown
         poisoned=true;
     }
     // Capture the event before Controller acknowledges the W1C status.
-    if (outstanding && a==0xaccb000+0x1228 && value!=~0u && (value&2)) {
+    if (outstanding && a==0xaccb000+0x1228 && value!=~0u && (value&liteDone)) {
         if (m.get(0xaccb000+0x1478)==wmTarget) {
             outstanding=false;
             ownDone=true;
@@ -458,7 +458,8 @@ bool Hardware::drain()
     if (!dma.pending()) return true;
     // Revalidate before releasing a frame. Even on loss of physical feedback
     // the writers must be fenced and the domain retired.
-    bool healthy=!rail || owner.physicalRail(true);
+    // A valid physical sample can mask loss of our vote during DMA.
+    bool healthy=!rail || railReady();
     if (!dma.detach(format,ownDone && healthy && !poisoned)) return false;
     return healthy;
 }

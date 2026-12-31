@@ -33,6 +33,11 @@ check(struct.unpack_from("<6I", aop, 0x2880) ==
       (0x81c83281, 0, 0x81c83287, 0, 0x81c8328d, 0x81c83293), "AOP LDOI pointers")
 check(aop[0x4281:0x429c] == b"ldoi1\0ldoi2\0ldoi3\0vrm.qlnk\0", "AOP LDOI names")
 check(b"/ac/xpu\0" in cfg and b"/ac/smmu\0" in cfg, "Access-control nodes")
+# Virtual CB numbers and the secure camera S2 domain are not an APSS ACL.
+hyp = image("hypvm.mbn", "1cee71516185bc1dbbc27aa84838fa109e6a43ae6149718bf0ece450c5ce81e6")
+check(b"SMMU_HYP_VirtualizeCBARWrite: cb virt to phys failed" in hyp and
+      b"SMMUSecureModeSwitch: Unable to get S2 domain for Camera Preview" in hyp,
+      "SMMU virtualization diagnostics")
 # Read only the pinned IORT tree. Do not infer XPU permissions from physical
 # spans, IRQ count, names in devcfg or earlier use by a different driver.
 pos = 0x13b30

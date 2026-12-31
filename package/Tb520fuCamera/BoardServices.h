@@ -6,7 +6,7 @@
 namespace lapis_camera {
 struct ReceiverReport {
     unsigned slot, rx, rdi, violation, overflow, phy[11];
-    unsigned unknownPhy[11], errorPhy[11], benignPhy[11];
+    unsigned maskedPhy[11], unknownPhy[11], errorPhy[11], benignPhy[11];
     unsigned busStatus, imageSizeViolation;
     unsigned top, topErrors, laneSot, laneEot, unexpectedLanes;
     unsigned laneOverflow, crc, ecc, eccWarning, unknownRx, unknownRdi;

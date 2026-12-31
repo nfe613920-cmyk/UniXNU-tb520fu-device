@@ -4,8 +4,8 @@
 #include "Cci.h"
 
 namespace lapis_camera {
-// VFE-lite88x bus v3 status. WM0 completion can coincide with an error.
-constexpr unsigned busErrors=0xd0000000u; // image size, CCIF, constraint
+// Exclusive VFE-lite88x WM0. Every other completion or error vetoes delivery.
+constexpr unsigned liteDone=2u;
 struct Buffer {
     uint64_t iova;
     unsigned capacity;
@@ -46,6 +46,18 @@ protected:
 
 class Controller : public Io {
     Platform &hw;
+    // The physical platform implements Lite0 leases only. Test the split
+    // VFE880 aperture without adding a runtime route selector to XNU.
+#if defined(LAPIS_CAMERA_TEST) && !defined(KERNEL) && !defined(__APPLE__)
+    const bool full;
+#else
+    static constexpr bool full=false;
+#endif
+    unsigned csidBase() const { return full ? 0xacbc000 : 0xaccb000; }
+    unsigned vfeBase() const { return full ? 0xac80000 : 0xaccc000; }
+    unsigned busBase() const { return vfeBase()+(full ? 0xc00 : 0x200); }
+    unsigned writerBase() const { return vfeBase()+(full ? 0x2500 : 0x400); }
+    unsigned doneMask() const { return full ? 1u<<14 : liteDone; }
     const Profile *p = nullptr;
     struct Port {
         Platform &hw;
@@ -54,6 +66,8 @@ class Controller : public Io {
         void put(unsigned off, uint32_t value) { hw.write32(base + off, value); }
         void waitUs(unsigned us) { hw.waitUs(us); }
     } port;
+    bool routeMatches();
+    bool writerFault(Port &bus, unsigned status);
     Cci<Port> cci{port};
     unsigned savedTitan = 0, wmAddress = 0, expectedFrame = 0;
     bool domain = false, pmic = false, handshake = false;
@@ -80,7 +94,11 @@ class Controller : public Io {
     Result waitFrame() final;
     virtual bool identifyPmic() = 0;
 protected:
+#if defined(LAPIS_CAMERA_TEST) && !defined(KERNEL) && !defined(__APPLE__)
+    explicit Controller(Platform &h, bool ife2=false) : hw(h), full(ife2), port{h, 0} {}
+#else
     explicit Controller(Platform &h) : hw(h), port{h, 0} {}
+#endif
     Controller(const Controller &) = delete;
     Controller &operator=(const Controller &) = delete;
 };

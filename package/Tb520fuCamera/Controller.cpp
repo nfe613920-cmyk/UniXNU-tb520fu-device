@@ -7,7 +7,7 @@
 namespace lapis_camera {
 namespace {
 constexpr unsigned cam = 0xade0000, titan = cam + 0x132bc, cpas = 0xac13000;
-constexpr unsigned ife = 0xaccb000, powerOn = 1u << 31;
+constexpr unsigned powerOn = 1u << 31;
 unsigned mclkRoot(unsigned i) { return cam + 0x15000 + 0x1c*i; }
 unsigned phyBase(unsigned i) { return 0xace4000 + 0x2000*i; }
 }
@@ -180,22 +180,36 @@ bool Controller::startPhy(unsigned base, const Buffer &b)
     return true;
 }
 
+bool Controller::routeMatches()
+{
+    // CSID_TOP[2]: internal input 1, IFE output enabled, no dual sync.
+    // Shared crossbar programming belongs to the fabric owner.
+    return !full || (hw.read32(0xacb6008)==0x101 && !hw.read32(0xacb6014));
+}
+
+bool Controller::writerFault(Port &bus, unsigned status)
+{
+    // A single WM is leased. Any other group or secondary interrupt
+    // (including full VFE early done) invalidates this capture.
+    return (status & ~doneMask()) || (full && bus.get(0x2c)) ||
+           bus.get(0x70) || bus.get(0x64) || bus.get(0x68);
+}
+
 bool Controller::receiver(const Profile &v, bool arm)
 {
     if (&v != p) return false;
-    Port f{hw, ife}, phy{hw, phyBase(v.phy)};
+    Port f{hw, csidBase()}, busPort{hw, busBase()}, wm{hw, writerBase()}, phy{hw, phyBase(v.phy)};
     if (!arm) {
         bool lateFault = false;
         if (writing) {
-            f.put(0x1400, 0);
+            wm.put(0x00, 0);
             f.put(0x208, 0);
             f.put(0x204, 0);
             f.put(0x200, 0);
             f.put(0x500, 0);
-            if (!poll(ife+0x1400, 1, 0)) return false;
-            lateFault = completed && (hw.faulted() || (f.get(0x1228)&busErrors) ||
-                                      f.get(0x1270) || f.get(0x1264) ||
-                                      f.get(0x1268) || (f.get(0xec) & 16));
+            if (!poll(wm.base, 1, 0)) return false;
+            lateFault = completed && (hw.faulted() || !routeMatches() ||
+                                      writerFault(busPort,busPort.get(0x28)) || (f.get(0xec) & 16));
             writing = false;
         }
         if (phyOn) {
@@ -221,11 +235,12 @@ bool Controller::receiver(const Profile &v, bool arm)
     // WM frame increment is in 256-byte units. Reserve the complete final unit.
     const unsigned bytes=format.bytes();
     Buffer b{};
-    if (mapped || !hw.route(v.phy, v.mclk) || !hw.mapFrame(stride, v.height(), bytes, b)) return false;
+    if (mapped || !hw.route(v.phy, v.mclk) || !routeMatches() ||
+        !hw.mapFrame(stride, v.height(), bytes, b)) return false;
     mapped = true;
     if (v.slot>=3 || b.settle!=BoardPolicy::settle(v.slot) || b.laneMask!=BoardPolicy::lanes(v.slot) ||
         b.iova<0x100000 || (b.iova & 255) || b.iova > (1ull<<36)-0x100000-bytes ||
-        b.capacity < bytes || hw.faulted() || (f.get(0x1400) & 1)) return false;
+        b.capacity < bytes || hw.faulted() || (wm.get(0x00) & 1)) return false;
     if (!startPhy(phy.base,b)) return false;
     f.put(0x200, 0);
     f.put(0x204, 0);
@@ -234,25 +249,34 @@ bool Controller::receiver(const Profile &v, bool arm)
     if (f.get(0x7c) & 1) return false;
     f.put(0xc, 0x11);
     f.put(0x10, 2);
-    if (!poll(ife+0x7c, 1, 1)) return false;
+    if (!poll(f.base+0x7c, 1, 1)) return false;
     // Disarm the previous capture and reset only the long-packet strobe.
     f.put(0x208,0);
     f.put(0x20c,1);
     constexpr unsigned clear[] = {0x84, 0x94, 0xa4, 0xf4};
     for (unsigned a : clear) f.put(a, ~0u);
     f.put(0x14, 1);
-    constexpr unsigned vfe[] = {0x1014,0x1018,0x1208,0x102c,0x1030};
-    for (unsigned a : vfe) f.put(a, ~0u);
-    f.put(0x1038, 1);
-    f.put(0x1024, ~0u);
-    f.put(0x1220, ~0u);
-    f.put(0x1230, 1);
-    f.put(0x1218, ~0u);
-    f.put(0x1260, ~0u);
-    if (f.get(0xec) || f.get(0x1228) || f.get(0x8c) || (f.get(0x9c)&0x100)) return false;
+    Port vfe{hw, vfeBase()};
+    if (full) {
+        // The simulated owner supplies clocks, GDSC and CSID_TOP routing.
+        // Never clear another client's completion on the shared VFE.
+        if (busPort.get(0x28) || writerFault(busPort,0) || vfe.get(0x44) || vfe.get(0x48))
+            return false;
+        busPort.put(0x20,doneMask());
+    } else {
+        constexpr unsigned init[] = {0x14,0x18,0x208,0x2c,0x30};
+        for (unsigned a : init) vfe.put(a, ~0u);
+        vfe.put(0x38, 1);
+        vfe.put(0x24, ~0u);
+        busPort.put(0x20, ~0u);
+    }
+    busPort.put(0x30, 1);
+    busPort.put(0x18, full ? doneMask()|0xdc000000u : ~0u);
+    if (!full) busPort.put(0x60, ~0u);
+    if (f.get(0xec) || busPort.get(0x28) || f.get(0x8c) || (f.get(0x9c)&0x100)) return false;
     completed = false;
     writing = true;
-    // CSID-lite 880 RDI0 supports MIPI packing. Decode RAW10 (2), not
+    // CSID880 and Lite880 RDI0 supports MIPI packing. Decode RAW10 (2), not
     // payload-only (15). Count lines and pixels before accepting WM done.
     constexpr unsigned cfg0=(1u<<31)|(0x2bu<<16)|(2u<<12)|(2u<<8)|(1u<<6);
     constexpr unsigned cfg1=(1u<<15)|(1u<<3);
@@ -264,22 +288,22 @@ bool Controller::receiver(const Profile &v, bool arm)
     f.put(0x584, expectedFrame);
     f.put(0x580, 3);
     f.put(0x504, 1);
-    f.put(0x1404, wmAddress);
-    f.put(0x1470, 0);
-    f.put(0x1408, bytes >> 8);
-    f.put(0x140c, (v.height()<<16) | (stride/16));
-    f.put(0x1410, 0);
-    f.put(0x1414, stride);
-    f.put(0x1418, 0); // no second pack at WM
-    f.put(0x1430, 0);
-    f.put(0x1434, 1);
-    f.put(0x1460, 0);
+    wm.put(0x04, wmAddress);
+    wm.put(0x70, 0);
+    wm.put(0x08, bytes >> 8);
+    wm.put(0x0c, (v.height()<<16) | (stride/16));
+    wm.put(0x10, 0);
+    wm.put(0x14, stride);
+    wm.put(0x18, 0); // no second pack at WM
+    wm.put(0x30, 0);
+    wm.put(0x34, 1);
+    wm.put(0x60, 0);
     // VC0, DT 0x2b. Latch one RAW10 long packet until frame validation.
     constexpr unsigned capture=(0x2bu<<4)|1;
     f.put(0x208,capture);
-    if (f.get(0x208)!=capture) return false;
-    f.put(0x1400, 1);
-    if (f.get(0x1400)!=1) return false;
+    if (f.get(0x208)!=capture || !routeMatches()) return false;
+    wm.put(0x00, 1);
+    if (wm.get(0x00)!=1) return false;
     constexpr unsigned masks[] = {0x80,0x90,0xa0,0xf0};
     for (unsigned a : masks) f.put(a, ~0u);
     f.put(0x18, 0x100010);
@@ -304,26 +328,25 @@ bool Controller::rawPacket(Port &f)
 
 Result Controller::waitFrame()
 {
-    Port f{hw, ife};
+    Port f{hw, csidBase()}, busPort{hw, busBase()}, wm{hw, writerBase()};
     bool sof = false, eof = false, done = false;
     for (unsigned i = 0; i < 500; ++i) {
-        const unsigned rdi = f.get(0xec), bus = f.get(0x1228);
-        if (hw.faulted() || (bus&busErrors) || f.get(0x1270) ||
-            f.get(0x1264) || f.get(0x1268)) return Result::fault;
+        const unsigned rdi = f.get(0xec), bus = busPort.get(0x28);
+        if (hw.faulted() || !routeMatches() || writerFault(busPort,bus)) return Result::fault;
         if (rdi & 16) {
             if (sof) return Result::fault;
             sof = true;
         }
-        if (!sof && ((rdi & 8) || (bus & 2))) return Result::fault;
+        if (!sof && ((rdi & 8) || (bus & doneMask()))) return Result::fault;
         eof |= (rdi & 8) != 0;
-        // VFE-lite 88x returns the consumed image base in ADDR_STATUS_0.
+        // VFE bus v3 returns the consumed image base in ADDR_STATUS_0.
         // Read before W1C. A completion for a different target is invalid.
-        if (bus & 2) {
-            if (done || f.get(0x1478)!=wmAddress) return Result::fault;
+        if (bus & doneMask()) {
+            if (done || wm.get(0x78)!=wmAddress) return Result::fault;
             done=true;
         }
         if (rdi) { f.put(0xf4, rdi); f.put(0x14, 1); }
-        if (bus) { f.put(0x1220, bus); f.put(0x1230, 1); }
+        if (bus) { busPort.put(0x20, bus); busPort.put(0x30, 1); }
         if (sof && eof && done) {
             if (f.get(0x588)!=expectedFrame || !rawPacket(f)) return Result::fault;
             completed = true;

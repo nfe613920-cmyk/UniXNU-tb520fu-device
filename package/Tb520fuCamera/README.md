@@ -1,4 +1,4 @@
-# TB520FU 三摄控制（dev，B-182）
+# TB520FU 三摄控制（dev，B-183）
 
 开发验证内核已离线链接相机和只读 IOKit 登记服务。未在实机运行，没有开机探测、采集或应用预览。只支持 HA2437CC 上 Android 相机服务加载的这组三个模组。其他批次不要直接使用。
 
@@ -21,7 +21,7 @@
 从工作区根运行，选择新的输出目录。第一步需要 B165/dlkm/lib/modules/ 下的 camera.ko 和 qti-ocp-notifier.ko、本地 CamX、build/PixelOS-1128/vendor_boot.img 与 liblz4.so.1。后两步使用现有 dual 目录的 dev XNU 目标、编译记录和链接归档。
 
 ```bash
-out=build/tb520fu-dev/B182-check
+out=build/tb520fu-dev/B183-check
 bash work/tb520fu/tests/check_camera.sh "$out"
 python3 -B work/tb520fu/tests/build_camera_objects.py "$out"
 python3 -B work/tb520fu/tests/link_camera_kernel.py "$out"
@@ -185,3 +185,11 @@ python3 -B work/tb520fu/tests/check_camera_firmware.py "$fw"
 - 基线至结束 PHY4/0 IRQ 增量 13/2，其他 PHY 为零。CSID2 增加 31170，Lite0 为零。可见分配日志指向 Single IFE[2]，不能验证本驱动的 IFE-lite0。保留日志中有 9 条停流附近 ISP evt:1 告警及 1 条 ICP 调度延迟，未见 CSIPHY 错误位快照。不能按 IRQ 数分类。
 - IFE 始终显示 IOMMU group 43 DMA。Apps SMMU bank 0–44 的故障 IRQ 注册集合未变，计数均为零，无法确定 IFE 所用 bank 或 XPU 许可。PolicyBlockers 仍为 0x31，真实 RAW10 关闭。
 - 构建检查六路供电顺序、负载和 30000 µA 模式阈值。模拟三摄各从 880 mV 低功耗和高性能两种初始票采集，检查关闭后精确恢复，原票相同则不重复写入。未把 Android 软件状态作为硬件授权。
+
+## B-183　CSID2 和 IFE2 单帧路径评估（2026-12-31）
+
+- B-182 的 isp.log 有两条后摄 Single IFE[2] 分配（2 RDI）和一条前摄分配（1 RDI），CSID2 IRQ 增加 31170，IFE2 IRQ 为零。日志未说明具体 RDI 通道或写入格式。本次建模选择 RDI0、VC0、DT 0x2b，未确认 Android 使用 WM23 输出 RAW10。微距仍无开流记录。
+- live.dtb 节点 csid2@acbb000 的实际 reg 是 0xacbc000，另有共享 TOP 0xacb6000。VFE2 从 0xac80000 开始，独立 GDSC 在 0xadf2054。按 PixelOS 与 ZUXOS 的 camcc-pineapple.ko 核对 CSID 400/480 MHz、IFE2 466/594/675/785 MHz 及五个门控。设备树地址、时钟、供电父子关系有反例测试。
+- 对照同 SoC 的 [CSID880](https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8650/blob/oneplus/sm8650_v_15.0.0_oneplus12/vendor/qcom/opensource/camera-kernel/drivers/cam_isp/isp_hw_mgr/isp_hw/ife_csid_hw/cam_ife_csid880.h#L668-L775)、[TOP 路由](https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8650/blob/oneplus/sm8650_v_15.0.0_oneplus12/vendor/qcom/opensource/camera-kernel/drivers/cam_isp/isp_hw_mgr/isp_hw/ife_csid_hw/cam_ife_csid_hw_ver2.c#L4984-L5026) 和 [VFE880](https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8650/blob/oneplus/sm8650_v_15.0.0_oneplus12/vendor/qcom/opensource/camera-kernel/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/vfe17x/cam_vfe880.h#L1789-L1820)，再用两套本机 camera.ko 描述表交叉验证。RX 布局相同，VFE 写入器不同。Lite0 为 WM0、组 1、完成位 1。IFE2 为 WM23（0xac82500）、组 12、完成位 14，消费地址在 WM+0x78。主机模型要求 TOP+8 为 0x101、TOP+0x14 为零，在映射前、启用前、等帧和退出时核对。拒绝路由漂移、遗留状态、第二组中断和混合完成。
+- 仅主机测试构造器可选 IFE2。两版 XNU 固定 Lite0，未扩大 MMIO 范围或更改 GIC。切换前还需统一 IFE2 电源与时钟租约、CPAS 及共享 TOP 的保存恢复、IRQ 归属、写入器排空和错误报告，验证 RDI0 选择与实际数据。禁止只换基址。
+- DMA 完成后再次核对 LDOI2 物理反馈接口、独占、使能、模式及电压投票。漂移时丢帧并保留清理责任。CSIPHY 报告单列使能掩码外的状态，未知位仍拒绝。ZUXOS hypvm.mbn 含虚拟 bank 转换和相机安全预览 Stage-2 诊断，不能据此确定当前虚拟化模式、物理 bank 或 XPU 授权。未获 LDOI2 物理反馈与全投票方独占、普通 PHY 位定义、指定 bank 授权，PolicyBlockers=0x31，生产 RAW10 仍关闭。

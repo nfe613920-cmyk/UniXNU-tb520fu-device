@@ -8,10 +8,13 @@ using namespace lapis_camera;
 
 enum Failure { none, busy, powered, gdsc, fabricOff, qch, cciReset, noPmic, rootStuck,
                gateOff, noRoute, noMap, shortMap, unaligned, wrap, belowPool, abovePool, noTiming, wrongTiming, lanes,
-               foreignPhy, badEnable, csidReset, stale, stalePacket, captureLost, noSof, noEof, noDone, overflow, iommu, wrongTarget, wrongWidth, wrongHeight, badSize, badCcif, constraint, sizeLatch, noPacket, wrongVc, wrongDt, paddedWc, badFooter, tornHeader, lateError, lateSize, stuckEnable, drainFail, releaseFail };
+               foreignPhy, badEnable, csidReset, stale, stalePacket, captureLost, noSof, noEof, noDone, overflow, iommu, wrongTarget, wrongWidth, wrongHeight, badSize, badCcif, constraint, sizeLatch, noPacket, wrongVc, wrongDt, paddedWc, badFooter, tornHeader, foreignDone, mixedDone, lateError, lateSize, stuckEnable, drainFail, releaseFail };
 
 struct Sim final : Platform {
-    static constexpr unsigned titan = 0xadf32bc, f = 0xaccb000, q = 0xac1305c;
+    static constexpr unsigned titan = 0xadf32bc, q = 0xac1305c;
+    const bool full;
+    const unsigned f, bus, wm, done;
+    unsigned inject=0;
     unsigned slot, cci, root, phy, ticks = 0, edges = 0, rails = 0;
     Failure fail;
     bool irqWait=false;
@@ -20,9 +23,12 @@ struct Sim final : Platform {
     std::map<unsigned,unsigned> regs;
     std::vector<unsigned char> raw;
     Model queue;
-    Sim(unsigned s, Failure fault) : slot(s), cci(s==1 ? 0xac16000 : 0xac15000),
+    Sim(unsigned s, Failure fault, bool ife2=false) : full(ife2),
+        f(full ? 0xacbc000 : 0xaccb000), bus(full ? 0xac80c00 : 0xaccc200),
+        wm(full ? 0xac82500 : 0xaccc400), done(full ? 0x4000 : 2), slot(s), cci(s==1 ? 0xac16000 : 0xac15000),
         root(s==0 ? 0xadf5000 : s==1 ? 0xadf5054 : 0xadf501c),
         phy(s==0 ? 0xacec000 : s==1 ? 0xace4000 : 0xace6000), fail(fault) {
+        if (full) regs[0xacb6008]=0x101;
         if (fail==foreignPhy) regs[phy+0x103c]=1;
         regs[titan] = fail==powered ? 0x80000000 : 1;
     }
@@ -124,7 +130,8 @@ struct Sim final : Platform {
             assert(irqWait && fail!=badEnable);
             for (unsigned i=0;i<11;++i) assert(regs[phy+0x102c+i*4]==enables[i]);
         }
-        assert(a==titan || a==q || a-root<=24 || a-phy<8192 || a-f<0x2800);
+        assert(a==titan || a==q || a-root<=24 || a-phy<8192 || a-f<0xa00 || a-bus<0x80 || a-wm<0x94 ||
+               (!full && a-0xaccc000<0x100));
         regs[a]=v;
         if (a==titan) regs[a]=(v&0xfff) | ((v&1 || fail==gdsc) ? 0 : 0x80000000);
         if (a==q && fail!=qch) regs[q+4]=v;
@@ -135,17 +142,19 @@ struct Sim final : Platform {
         if (a==f+0xa4) regs[f+0x9c]=fail==stalePacket ? 0x100 : regs[f+0x9c]&~v;
         if (a==f+0x84) regs[f+0x7c]&=~v;
         if (a==f+0xf4) regs[f+0xec]&=~v;
-        if (a==f+0x1220) regs[f+0x1228]=fail==stale ? 2 : regs[f+0x1228]&~v;
-        if (a==f+0x1400) {
+        if (a==bus+0x20) regs[bus+0x28]=fail==stale ? done : regs[bus+0x28]&~v;
+        if (a==wm+0x00) {
             dma = v;
-            if (!dma && fail==lateSize) regs[f+0x1270]=1;
-            if (!dma && fail==lateError) regs[f+0x1264]=1;
+            if (!dma && fail==lateSize) regs[bus+0x70]=1;
+            if (!dma && fail==lateError) regs[bus+0x64]=1;
             if (dma) {
-                assert(mapped && regs[f+0x1404]==0x0a345678 && regs[f+0x500]==0x802b2240);
+                if (full) assert(regs[bus+0x18]==0xdc004000 && !regs.count(0xaccc400));
+                assert(regs[wm+0x0c]==((slot==2 ? 1200u : 1560u)<<16 | (slot==2 ? 125u : 165u)));
+                assert(mapped && regs[wm+0x04]==0x0a345678 && regs[f+0x500]==0x802b2240);
                 assert(regs[f+0x510]==0x8008 && regs[f+0x580]==3);
                 assert(regs[f+0x584]==(slot==2 ? (1200u<<16)+1600 : (1560u<<16)+2104));
-                assert(!regs[f+0x1418] && !regs[f+0x1430] && regs[f+0x1434]==1);
-                assert(regs[f+0x1408]*256+1==raw.size() && regs[phy+0x1000]==2);
+                assert(!regs[wm+0x18] && !regs[wm+0x30] && regs[wm+0x34]==1);
+                assert(regs[wm+0x08]*256+1==raw.size() && regs[phy+0x1000]==2);
                 unsigned expected=slot==2 ? 20 : 26;
                 assert(regs[phy+0xe08]==expected && regs[phy+8]==expected);
                 assert(regs[phy+0x1014]==(slot==2 ? 0x81 : 0xd5));
@@ -161,8 +170,9 @@ struct Sim final : Platform {
         assert(regs[f+0x200]==(slot==0 ? 0x532103 : slot==1 ? 0x132103 : 0x200000));
         if (ticks==1 && fail!=noSof) regs[f+0xec]=16;
         if (ticks!=2) return;
-        if (fail==overflow) regs[f+0x1268]=1;
-        unsigned stride=regs[f+0x1414], h=regs[f+0x140c]>>16;
+        if (inject) regs[inject]=1;
+        if (fail==overflow) regs[bus+0x68]=1;
+        unsigned stride=regs[wm+0x14], h=regs[wm+0x0c]>>16;
         for (unsigned y=0; y<h; ++y)
             for (unsigned x=0; x<(slot==2 ? 2000 : 2630); ++x)
                 raw.at(y*stride+x)=uint8_t(x+y);
@@ -174,21 +184,24 @@ struct Sim final : Platform {
         if (fail==wrongDt) regs[f+0x220]^=1<<16;
         if (fail==paddedWc) regs[f+0x220]+=slot==2 ? 16 : 10;
         regs[f+0x228]=fail==badFooter ? 0xabcdabce : 0xabcdabcd;
-        regs[f+0x1478]=fail==wrongTarget ? 0x0a345679 : 0x0a345678;
+        regs[wm+0x78]=fail==wrongTarget ? 0x0a345679 : 0x0a345678;
         regs[f+0x588]=(h<<16)|(slot==2 ? 1600 : 2104);
         if (fail==wrongWidth) regs[f+0x588]--;
         if (fail==wrongHeight) regs[f+0x588]+=1<<16;
-        if (fail!=noDone) regs[f+0x1228]=2;
-        if (fail==badSize) regs[f+0x1228]|=1u<<31;
-        if (fail==badCcif) regs[f+0x1228]|=1u<<30;
-        if (fail==constraint) regs[f+0x1228]|=1u<<28;
-        if (fail==sizeLatch) regs[f+0x1270]=1;
+        if (fail!=noDone) regs[bus+0x28]=done;
+        unsigned peer=full ? 2 : 0x4000;
+        if (fail==foreignDone) regs[bus+0x28]=peer;
+        if (fail==mixedDone) regs[bus+0x28]|=peer;
+        if (fail==badSize) regs[bus+0x28]|=1u<<31;
+        if (fail==badCcif) regs[bus+0x28]|=1u<<30;
+        if (fail==constraint) regs[bus+0x28]|=1u<<28;
+        if (fail==sizeLatch) regs[bus+0x70]=1;
     }
 };
 
 struct TestBoard final : Controller {
     Sim &sim;
-    explicit TestBoard(Sim &s) : Controller(s), sim(s) {}
+    explicit TestBoard(Sim &s) : Controller(s,s.full), sim(s) {}
     bool identifyPmic() override { return sim.poweredUp && sim.fail!=noPmic; }
     bool ldo(unsigned i, bool on) override {
         if (on) sim.rails |= 1u<<i;
@@ -203,8 +216,8 @@ int main()
         Sim id(s,none);
         TestBoard probe(id);
         assert(Sensor(probe).probe(s)==Result::ok && id.raw.empty() && !id.held);
-        for (int i=none; i<=releaseFail; ++i) {
-            Sim sim(s,Failure(i));
+        for (bool full : {false,true}) for (int i=none; i<=releaseFail; ++i) {
+            Sim sim(s,Failure(i),full);
             TestBoard board(sim);
             Sensor sensor(board);
             Result r=sensor.capture(s);
@@ -228,5 +241,24 @@ int main()
             assert(!sim.held && !sim.dma && !sim.streaming && !sim.mapped);
         }
     }
-    printf("3 simulated RAW10 captures, 3 probes, %d controller failures passed\n",3*releaseFail);
+    for (unsigned status : {0xacb6008u,0xacb6014u}) {
+        Sim sim(0,none,true);
+        sim.regs[status]=1;
+        TestBoard board(sim);
+        assert(Sensor(board).capture(0)==Result::receiver && sim.raw.empty() && !sim.mapped);
+    }
+    for (unsigned status : {0xac80c28u,0xac80c2cu,0xac80044u,0xac80048u}) {
+        Sim sim(0,none,true);
+        sim.regs[status]=1;
+        TestBoard board(sim);
+        assert(Sensor(board).capture(0)==Result::receiver && !sim.dma && !sim.mapped);
+        assert(sim.regs[status]==1 && !sim.regs.count(sim.wm+4));
+    }
+    for (unsigned status : {0xacb6008u,0xacb6014u,0xac80c2cu}) {
+        Sim sim(0,none,true);
+        sim.inject=status;
+        TestBoard board(sim);
+        assert(Sensor(board).capture(0)==Result::fault && !sim.mapped && !sim.dma);
+    }
+    printf("6 simulated Lite0/IFE2 RAW10 captures, 3 probes, %d controller failures passed\n",6*releaseFail);
 }
