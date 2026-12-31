@@ -21,3 +21,4 @@
 0022-lapis-cpu-idle.patch
 0023-serial-string-and-vmm-hide.patch
 0024-necp-allow-local-network.patch
+0025-libkern-resolve-virtual-thunks-ptmf2ptf.patch
