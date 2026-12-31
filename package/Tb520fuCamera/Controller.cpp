@@ -67,7 +67,7 @@ bool Controller::prepare()
     if (!cci.configureAfterReset(p->master)) return false;
     pmic = true;
     if (!hw.permitted() || !hw.output(5, true)) return false;
-    hw.waitUs(5000);
+    hw.waitUs(20000);
     return identifyPmic();
 }
 

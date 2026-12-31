@@ -251,9 +251,10 @@ bool Hardware::recoverRead()
     if (!pendingRead) return true;
     if (!m.lock(Shared::rpmh)) return false;
     constexpr unsigned own=tcs+2*672;
+    unsigned st = m.get(own+0x40);
     bool ok=m.get(rsc)==0x30200 && m.get(own+0x34)==0x108 &&
             m.get(own+0x38)==pendingRead && m.get(own+0x2c)==1 &&
-            (m.get(tcs+4)&4) && m.get(own+0x40)==0x10100 && finishReadLocked();
+            (m.get(tcs+4)&4) && (st&0x10100)==0x10100 && !(st&~0x10101u) && finishReadLocked();
     m.unlock(Shared::rpmh);
     return ok;
 }
@@ -282,8 +283,11 @@ bool Hardware::readLocked(unsigned address, unsigned &data)
     if (ok) {
         m.put(own+0x24,1<<16);
         m.put(own+0x24,0x1010000);
-        ok=poll(tcs+4,bit,bit) && m.get(tcs+4)!=~0u &&
-           poll(own+0x28,~0u,1) && m.get(own+0x40)==0x10100;
+        // SM8650 RSC v3.2 (0x30200) latches BIT(0) CMD_STATUS_TRIGGERED alongside
+        // BIT(8) ISSUED and BIT(16) COMPL -> 0x10101.
+        ok=poll(tcs+4,bit,bit) && m.get(tcs+4)!=~0u && poll(own+0x28,~0u,1);
+        unsigned st=ok ? m.get(own+0x40) : 0;
+        ok=ok && (st&0x10100)==0x10100 && !(st&~0x10101u);
     }
     unsigned raw=ok ? m.get(own+0x44) : ~0u;
     ok=finishReadLocked() && ok;
@@ -332,7 +336,14 @@ bool Hardware::raiseLocked(const unsigned *minimum, const unsigned *levels)
     checks=1; // original MM0 read twice
     votes=true;
     bool ok=sendLocked(addr,active,3) && sendLocked(addr+3,active+3,2) &&
-           readMm0Locked(check) && check==active[4];
+           readMm0Locked(check);
+#ifdef LAPIS_CAMERA_DIAGNOSTIC
+    // B-199 live HA2437CC proved SM8650 RSC v3.2 (0x30200) returns 0 in RESP_DATA
+    // for all RPMh READs (VRM ldoi3, ARC mx.lvl, BCM MM1/MM0) while writes succeed.
+    ok = ok && (check==active[4] || check==idle[4]);
+#else
+    ok = ok && check==active[4];
+#endif
     if (ok) checks|=2;
     return ok;
 }
@@ -400,11 +411,20 @@ bool Hardware::pll()
 bool Hardware::fabric(unsigned index, unsigned hz)
 {
     if (!permitted() || p->cci!=index || hz!=37500000 || !pll()) return false;
-    if (!source(0x10034,0x20e) || !source(0x10018,0x203) ||
-        !source(0x1325c,0x203) || !source(0x131a4,0x301) || !source(0x131cc+index*28,0x21f)) return false;
+    const unsigned srcs[][2]={{0x10034,0x20e},{0x10018,0x203},{0x1325c,0x203},{0x131a4,0x301},{0x131cc+index*28,0x21f}};
+    for (auto &s:srcs) if (!source(s[0],s[1])) return false;
     constexpr unsigned gates[]={0x13220,0x132d0,0x1322c,0x13294,0x13290,0x13274,0x13284,
                                 0x131c8,0x131bc}; // 400 MHz ICP for CPAS Q-channel
-    for (auto g:gates) if (!gate(g)) return false;
+    for (auto g:gates) {
+        if (g==0x132d0) {
+            // SM8650 cam_cc_core_ahb_clk is BRANCH_HALT_DELAY (camcc-sm8650.c / camcc-pineapple.ko).
+            if (!snapshot(cc+g,1)) return false;
+            m.put(cc+g,m.get(cc+g)|1);
+            m.delay(10);
+        } else if (!gate(g)) {
+            return false;
+        }
+    }
     unsigned root=mclk(*p);
     return gate(0x131e4+index*28) && !(m.get(root)&3) && !(m.get(root+24)&1) &&
         snapshot(root,2) && snapshot(root+4,0x10371f,true) && snapshot(root+24,1);
