@@ -19,6 +19,7 @@ class BoardServices {
     unsigned saved[256]{}, pixels[256]{};
     ReceiverReport report{};
     unsigned railLease=0;
+    const char *stage="idle";
     bool held=false, probe=false;
     bool quiet(bool initial);
     bool acquire(unsigned index,Grant &grant);
@@ -35,6 +36,9 @@ public:
     BoardServices(const BoardServices &)=delete;
     BoardServices &operator=(const BoardServices &)=delete;
     Services callbacks();
+    const char *lastStage() const { return stage; }
+    static unsigned dependencies();
+    bool preflight(unsigned index);
     const ReceiverReport &errors() const { return report; }
 };
 
@@ -47,6 +51,9 @@ class BoardCamera final {
 public:
     explicit BoardCamera(const BoardPolicy &policy)
         : services(resources,policy),session(services.callbacks()) {}
+    bool preflight(unsigned slot) { return services.preflight(slot); }
+    const char *lastStage() const { return services.lastStage(); }
+    unsigned voteChecks() const { return session.voteChecks(); }
     Result probe(unsigned slot, Identity *out=nullptr) { return session.probe(slot,out); }
     Result capture(unsigned slot,const void *&raw) { return session.capture(slot,raw); }
     bool readRow(unsigned row,uint16_t *dst,unsigned pixels) const {

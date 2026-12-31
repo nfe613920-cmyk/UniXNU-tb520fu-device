@@ -56,14 +56,28 @@ namespace lapis_camera {
 bool BoardServices::quiet(bool initial)
 {
     unsigned typer=m.get(gic+4);
-    if (typer==~0u || (typer&31)<19) return false;
-    // INTIDs from lapis DT. Never mask a peer or clear its pending interrupt.
-    // All six PHYs share PM8550VE L2, including the three unused ports.
-    const unsigned ids[]={slot==1 ? 459u : 458u,509,510,511,480,154,121,637,638};
-    for (unsigned i=0;i<(probe ? 1u : sizeof(ids)/sizeof(*ids));++i) {
-        unsigned off=4*(ids[i]/32), bit=1u<<(ids[i]%32);
-        if ((m.get(gic+0x100+off)|m.get(gic+0x300+off))&bit) return false;
-        if (initial && (m.get(gic+0x200+off)&bit)) return false;
+    // Titan and CPAS are shared even for an ID check. Cover both unused
+    // CCI routes and every CSIPHY, CSID, IFE and SFE sharing the fabric.
+    // The DT generator checks this order and every INTID against live.dtb.
+    constexpr unsigned ids[]={458,459,460,491,509,510,511,480,154,121,
+                              633,634,635,636,463,720,637,638,408,409,468,465,461};
+    if (typer==~0u || (typer&31)<720/32) return false;
+    unsigned masks[23]{}, owned[23]{};
+    for (unsigned id:ids) masks[id/32]|=1u<<(id%32);
+    // Only the selected CCI and, during streaming, its PHY and lite0 pair
+    // can generate expected pending events. Never clear a peer's interrupt.
+    unsigned cci=slot==1 ? 459 : 458;
+    owned[cci/32]|=1u<<(cci%32);
+    if (!probe) {
+        unsigned lane=slot==0 ? 154 : slot==1 ? 509 : 510;
+        owned[lane/32]|=1u<<(lane%32);
+        owned[637/32]|=(1u<<(637%32))|(1u<<(638%32));
+    }
+    for (unsigned i=0;i<23;++i) {
+        if (!masks[i]) continue;
+        unsigned off=4*i;
+        if ((m.get(gic+0x100+off)|m.get(gic+0x300+off))&masks[i]) return false;
+        if (m.get(gic+0x200+off)&masks[i]&(initial ? ~0u : ~owned[i])) return false;
     }
     return true;
 }
@@ -79,10 +93,40 @@ void BoardServices::release()
     __atomic_store_n(&writers,0,__ATOMIC_RELEASE);
     __atomic_store_n(&lease,static_cast<BoardServices *>(nullptr),__ATOMIC_RELEASE);
 }
+// Advisory snapshot only. No register mappings, power commands or display writes.
+unsigned BoardServices::dependencies()
+{
+    unsigned n=0, edge=0, gpu=lapis_gpu_mx_plus_one(), iris=lapis_iris_arc_pair();
+    if (!__atomic_load_n(&linearReady,__ATOMIC_ACQUIRE)) n|=1;
+    if (!usbReady()) n|=2;
+    if (!gpu || gpu>16) n|=4;
+    if ((iris&0xfffff0f0u)!=0x10000) n|=8;
+    if (__atomic_load_n(&native_legacy_panel_off,__ATOMIC_ACQUIRE) || !lapis_panel_lit()) n|=16;
+    if (!lapis_panel_edge(&edge)) n|=32;
+    if (__atomic_load_n(&writers,__ATOMIC_ACQUIRE)) n|=64;
+    return n;
+}
+
+// Repeat all checks during the real lease. This reads the idle GIC, Titan,
+// RSC and panel state only. Do not trigger TCS2 or draw the indicator.
+bool BoardServices::preflight(unsigned index)
+{
+    Grant g{};
+    g.probeOnly=true;
+    if (!reserve(index,g)) return false;
+    unsigned edge;
+    stage="panel";
+    bool ok=panel(edge);
+    if (ok) stage="checked";
+    release();
+    return ok;
+}
 bool BoardServices::reserve(unsigned index,Grant &g)
 {
+    stage="policy";
     if (index>=3 || held || token || !policy.ready(!g.probeOnly) ||
         !__atomic_load_n(&linearReady,__ATOMIC_ACQUIRE) || !usbReady()) return false;
+    stage="exclusive";
     BoardServices *none=nullptr;
     if (!__atomic_compare_exchange_n(&lease,&none,this,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))
         return false;
@@ -100,11 +144,15 @@ bool BoardServices::reserve(unsigned index,Grant &g)
 }
 bool BoardServices::acquire(unsigned index,Grant &g)
 {
-    if (!m.open(gic,4096) || !quiet(true) || !m.open(rsc,0x2000) ||
+    stage="gic";
+    if (!m.open(gic,4096) || !quiet(true)) return false;
+    stage="titan";
+    if (!m.open(rsc,0x2000) ||
         !m.open(0x81c60000,0x20000) || !m.open(0xadf3000,4096) ||
         (m.get(0xadf32bc)&0x80000001u)!=1 || !m.lock(Shared::rpmh)) return false;
     // Verify the actual APSS voter, not stale TCS command data. Keep the
     // logical lease through rollback, but release TCS2 between transactions.
+    stage="rsc";
     QcomRpmhResource mm{},ldo{};
     constexpr unsigned own=rsc+0xd00+1344;
     bool available=m.get(rsc)==0x30200 && m.get(rsc+12)==0x800c8104 &&
@@ -115,6 +163,7 @@ bool BoardServices::acquire(unsigned index,Grant &g)
     arc=lapis_iris_arc_pair();
     m.unlock(Shared::rpmh);
     if (!available || !mx || mx>16 || (arc&0xfffff0f0u)!=0x10000) return false;
+    stage="scanout";
     if (!m.open(mdp,0x16000) || !m.open(first,15*lapis_scan::stride+64) ||
         !__atomic_load_n(&linearReady,__ATOMIC_ACQUIRE)) return false;
     report={};
@@ -167,6 +216,7 @@ bool BoardServices::matches()
 bool BoardServices::present(unsigned id,const uint32_t *argb,unsigned side)
 {
     unsigned edge;
+    stage="indicator";
     if (!id || token || !argb || side!=16 || !panel(edge)) return false;
     for (unsigned i=0;i<256;++i) {
         pixels[i]=argb[i];
@@ -183,7 +233,7 @@ bool BoardServices::present(unsigned id,const uint32_t *argb,unsigned side)
         unsigned now;
         if (!panel(now) || !matches()) return false;
         unsigned elapsed=now-edge;
-        if (elapsed>=2 && elapsed<0x80000000u) return true;
+        if (elapsed>=2 && elapsed<0x80000000u) { stage="indicated"; return true; }
     }
     return false;
 }

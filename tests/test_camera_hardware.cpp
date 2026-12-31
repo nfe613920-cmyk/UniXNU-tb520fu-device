@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "../package/Tb520fuCamera/BoardServices.h"
 #include "CameraCciModel.h"
+#include "../package/Tb520fuCamera/ProbeDiagnostic.h"
 #include "../package/Tb520fuCamera/BankWindow.h"
 #include "../package/Tb520fuCamera/DisplayLease.h"
 #include <map>
@@ -74,6 +75,7 @@ struct ModelBus final : Machine, Owner, RailAuthority {
     unsigned grantedBank() const override { return 71; }
     std::map<unsigned,unsigned> regs;
     bool integrated=false, mappedReceiver=false;
+    unsigned putsCount=0;
     unsigned mm0=0, reads=0, writes=0, altered=0, response=0;
     unsigned vrm=0, railReads=0, modeVote=4, mvVote=904, restores=0;
     bool driftVote=false, restoreFail=false;
@@ -200,6 +202,7 @@ struct ModelBus final : Machine, Owner, RailAuthority {
         return regs[a];
     }
     void put(unsigned a,unsigned v) override {
+        ++putsCount;
         assert(held && !(a&3));
         if (a-port<4096) {
             queue.put(a-port,v);
@@ -487,12 +490,13 @@ static void checkService()
 static unsigned usb;
 extern "C" unsigned lapis_usb_ldoi3_mv() { return usb; }
 static unsigned gpu=3, iris=0x10102, edge;
-static bool lit=true, advance=true;
+static bool edgeHealthy=true, lit=true, advance=true;
 extern "C" unsigned lapis_gpu_mx_plus_one() { return gpu; }
 extern "C" unsigned lapis_iris_arc_pair() { return iris; }
 extern "C" bool lapis_panel_lit() { return lit; }
 extern "C" bool lapis_panel_edge(unsigned *v) {
     *v=edge;
+    if (!edgeHealthy) return false;
     if (advance) ++edge;
     return true;
 }
@@ -587,16 +591,52 @@ static void boardChecks()
     b.regs[first]=0xff010203;
     Grant g{};
     assert(!s.reserve(s.cookie,0,g));
+    assert(BoardServices::dependencies()==3);
     usb=1200;
     assert(!s.reserve(s.cookie,0,g)); // no primary linear writer
     lapis_camera_scanout_ready(true);
     {
         LapisDisplayWriter active;
         assert(active && !s.reserve(s.cookie,0,g));
+        assert(BoardServices::dependencies()==64 && !board.preflight(0));
     }
-    for (unsigned irq:{458u,509u,510u,511u,480u,154u,121u,637u,638u}) for (unsigned off:{0x100u,0x200u,0x300u}) {
+    {
+        unsigned oldGpu=gpu, oldIris=iris;
+        gpu=iris=0;
+        lit=edgeHealthy=false;
+        assert(BoardServices::dependencies()==60);
+        gpu=oldGpu; iris=oldIris;
+        lit=edgeHealthy=true;
+        assert(!BoardServices::dependencies());
+        BoardServices check(b,BoardPolicy::platform());
+        assert(!check.preflight(3));
+        for (unsigned i=0;i<3;++i) {
+            assert(check.preflight(i) && !strcmp(check.lastStage(),"checked"));
+            unsigned irq=i==1 ? 459 : 458;
+            auto &pending=b.regs[0x17100200+4*(irq/32)];
+            pending=1u<<(irq%32);
+            assert(!check.preflight(i) && !strcmp(check.lastStage(),"gic"));
+            pending=0;
+        }
+        b.regs[cc+0x132bc]=0;
+        assert(!check.preflight(0) && !strcmp(check.lastStage(),"titan"));
+        b.regs[cc+0x132bc]=1;
+        b.regs[own+0x28]=0;
+        assert(!check.preflight(0) && !strcmp(check.lastStage(),"rsc"));
+        b.regs[own+0x28]=1;
+        b.regs[mdp+0x4014]=0;
+        assert(!check.preflight(0) && !strcmp(check.lastStage(),"panel"));
+        b.regs[mdp+0x4014]=0xd5100000;
+        assert(!b.putsCount && !b.opened && !b.locked && !b.mappedReceiver && !b.heldRail);
+    }
+    b.regs[0x17100004]=21;
+    assert(!board.preflight(0));
+    b.regs[0x17100004]=22;
+    for (unsigned irq:{458u,459u,460u,491u,509u,510u,511u,480u,154u,121u,
+                       633u,634u,635u,636u,463u,720u,637u,638u,408u,409u,468u,465u,461u}) for (unsigned off:{0x100u,0x200u,0x300u}) {
         auto &reg=b.regs[0x17100000+off+4*(irq/32)];
         reg=1u<<(irq%32);
+        assert(!board.preflight(0) && !b.opened && !b.locked && !b.putsCount);
         assert(!s.reserve(s.cookie,0,g) && !b.opened && !b.locked);
         reg=0;
     }
@@ -685,6 +725,11 @@ static void boardChecks()
     advance=true;
     edge=~0u-1;
     assert(s.present(s.cookie,8,dot,16) && s.visible(s.cookie,8) && !s.visible(s.cookie,9));
+    auto &peerPending=b.regs[0x17100200+4*(460/32)];
+    peerPending=1u<<(460%32);
+    assert(!s.visible(s.cookie,8));
+    peerPending=0;
+    assert(s.visible(s.cookie,8));
     b.regs[0x17100100+4*(637/32)]=1u<<(637%32);
     assert(!s.visible(s.cookie,8));
     b.regs[0x17100100+4*(637/32)]=0;
@@ -803,7 +848,7 @@ static void boardChecks()
         if (probing) {
             assert(result==Result::ok && !bus.mappedReceiver && !b.mappedReceiver);
             assert(!bus.allocations && !bus.polls && !bus.releases);
-            assert(bus.reads==5 && bus.writes==4);
+            assert(bus.reads==5 && bus.writes==4 && hw.voteChecks()==7);
             const unsigned chips[]={0x13a0,0x13a2,0xeb52};
             assert(id.slot==i && id.chip==chips[i] && id.vendor==(i==1 ? 11 : 0));
             assert(id.module==id.chip+id.vendor);
@@ -943,8 +988,45 @@ static void boardChecks()
     puts("Integrated three probes and three RAW10 frames, unknown PHY veto, RPMh retry and GOP release passed");
     printf("Board services: GOP readback, edge timeout/wrap, votes, bank exclusion and 58 receiver faults and 88 PHY bit injections passed\n");
 }
+struct DiagnosticModel {
+    explicit DiagnosticModel(const BoardPolicy &policy) { assert(!policy.ready()); }
+    Result next=Result::ok;
+    unsigned count=0, checks=7;
+    bool preflight(unsigned slot) { return slot<3; }
+    unsigned voteChecks() const { return checks; }
+    Result probe(unsigned slot,Identity *id) {
+        ++count;
+        *id={0x13a0,0x13a0,uint8_t(slot),0};
+        return next;
+    }
+    Result close() { return next; }
+};
+
+static void diagnosticChecks()
+{
+    ProbeDiagnostic<DiagnosticModel> d(BoardPolicy::platform());
+    for (unsigned bad:{0u,4u,11u,12u,13u,14u,99u,~0u}) assert(!d.run(bad,0));
+    assert(!d.run(1,1) && !d.camera.count);
+    assert(d.run(1,0) && !d.run(12,0) && !d.run(11,0));
+    assert(d.run(1,0) && !d.run(11,64) && !d.run(11,0));
+    assert(d.run(1,0) && d.run(11,0) && d.id.chip && d.camera.count==1);
+    assert(!d.run(1,0) && !d.run(11,0) && !d.id.chip && d.camera.count==1);
+    d.camera.checks=3;
+    assert(d.run(2,0) && !d.run(12,0) && !d.id.chip);
+    assert(d.stopped && !d.run(3,0) && d.result==Result::fault);
+    ProbeDiagnostic<DiagnosticModel> retry(BoardPolicy::platform());
+    retry.camera.next=Result::cleanup;
+    assert(retry.run(3,0) && !retry.run(13,0) && retry.pending && !retry.id.chip);
+    assert(!retry.run(1,0) && !retry.run(99,64) && retry.pending);
+    retry.camera.next=Result::ok;
+    assert(retry.run(99,64) && !retry.pending && !retry.id.chip && retry.camera.count==1);
+    assert(retry.stopped && !retry.run(2,0));
+    puts("Probe preflight, slot binding, one-shot, missing votes and cleanup retry passed");
+}
+
 int main()
 {
+    diagnosticChecks();
     for (unsigned slot=0;slot<3;++slot) for (unsigned i=0;i<=fault;++i) {
         ModelBus bus(slot,Failure(i));
         Hardware hw(bus,bus);

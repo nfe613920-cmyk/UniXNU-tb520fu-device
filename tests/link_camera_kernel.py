@@ -53,6 +53,11 @@ for unit in ("CameraService.late", "BoardServices", "ServiceOwner", "Session", "
              "Controller", "FrameDomain", "Hardware", "Sensor", "XnuMachine"):
     args.append(stage(unit+".o"))
 
+probe = "__Z15lapisProbeReadyv" in output("llvm-nm", "-ju", out / "CameraService.o")
+if probe:
+    for unit in ("ProbeDiagnostic.o", "ProbeSysctl.o"):
+        args.append(stage(unit))
+
 # Use each common implementation once, replacing members of private copies.
 replace = set(("NativeLegacyDisplay.late Macos27Services LapisVblank LapisRefresh Backlight Tb520fuAudio Tb520fuSensors "
                "Tb520fuOtg.late CdcXnu Wifi Tb520fuIrisVideo Tb710fuA750Driver Sm8550AppsSmmu "
@@ -83,6 +88,12 @@ for sym in ("_lapis_camera_register", "__GLOBAL__sub_I_CameraService.cpp",
             "_lapis_camera_writer_enter", "_lapis_camera_scanout_ready", "_lapis_panel_edge", "_lapis_gpu_mx_plus_one", "_lapis_iris_arc_pair"):
     if sym not in symbols:
         raise SystemExit("Missing "+sym)
+all_symbols = set(output("llvm-nm", "-j", kernel))
+for sym in ("_lapis_probe_request", "___startup_SYSCTL_entry_sysctl__hw__tb520fu_camera_status",
+            "___startup_SYSCTL_entry_sysctl__kern__tb520fu_camera_probe"):
+    if (sym in all_symbols) != probe:
+        raise SystemExit("Camera diagnostic link mismatch: "+sym)
+print("Probe diagnostic:", probe)
 if "arm64e" not in info or "NOUNDEFS" not in info or output("llvm-nm", "-ju", kernel):
     raise SystemExit("Invalid kernel link")
 print(info)

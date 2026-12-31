@@ -18,12 +18,16 @@ record = tree / "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/I
 cpp = json.loads(record.read_text().strip().rstrip(","))
 includes = [out, dev.parent / "dev/kits/ArmSmmu4K", dev / "package", tree / "build/storage-abi/include",
             tree / ".cache/xnu-work/osfmk", tree / ".cache/xnu-work/libkern"]
+if sys.argv[2:] not in ([], ["--probe"]):
+    raise SystemExit("Only --probe supported")
+probe = len(sys.argv) == 3
+diag = ["-DLAPIS_CAMERA_DIAGNOSTIC"] if probe else []
 objects = []
-for name in ("CameraService", "Sensor", "Controller", "BoardIo", "Hardware", "FrameDomain", "XnuMachine", "ServiceOwner", "BoardServices", "Session"):
+for name in ("CameraService", "Sensor", "Controller", "BoardIo", "Hardware", "FrameDomain", "XnuMachine", "ServiceOwner", "BoardServices", "Session") + (("ProbeDiagnostic",) if probe else ()):
     source = dev / "package/Tb520fuCamera" / (name + ".cpp")
     obj = out / (name + ".o")
     cmd = helper["compile_command"](cpp, source, obj, includes,
-                                    ["-include", str(tree / "build/tb520fu-gop-display/macos-target.h")])
+                                    ["-include", str(tree / "build/tb520fu-gop-display/macos-target.h"), *diag])
     subprocess.run(cmd, cwd=cpp["directory"], check=True)
     objects.append(obj)
 
@@ -38,6 +42,13 @@ for source in [kit / (name + ".c") for name in ("ArmSmmu4K", "ArmSmmu4KContext",
     subprocess.run(cmd, cwd=c["directory"], check=True)
     objects.append(obj)
 
+if probe:
+    obj = out / "ProbeSysctl.o"
+    bsd = json.loads((record.parents[2] / "bsd/DEVELOPMENT/bsd_init.o.json").read_text().strip().rstrip(","))
+    cmd = helper["compile_command"](bsd, dev / "package/Tb520fuCamera/ProbeSysctl.c", obj,
+                                    [*includes, tree / ".cache/xnu-work/bsd"], diag)
+    subprocess.run(cmd, cwd=bsd["directory"], check=True)
+    objects.append(obj)
 camera = objects.copy()
 # Recompile every consumer touched by the boot-lifetime reservation and
 # display/vote observations. Never reuse those archives as a link test.
@@ -71,7 +82,14 @@ for name in ("Macos27Services.cpp", "LapisVblank.cpp", "LapisRefresh.cpp", "Tb52
 # Rebuild the actual writer, not just the vblank observation side.
 gop = tree / "drivers/GopFramebuffer"
 source = out / "NativeLegacyDisplay.cpp"
-source.write_text(helper["transform_display"]((gop / source.name).read_text(), camera=True))
+display_text = helper["transform_display"]((gop / source.name).read_text(), camera=True)
+if probe:
+    # Force the existing copy path only in this isolated diagnostic kernel.
+    anchor = 'unsigned mode=2;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));'
+    if display_text.count(anchor) != 2:
+        raise SystemExit("Unexpected direct scanout selection")
+    display_text = display_text.replace(anchor, "unsigned mode=1;")
+source.write_text(display_text)
 obj = out / "NativeLegacyDisplay.o"
 display = build / "tb520fu-gop-display"
 cmd = helper["compile_command"](cpp, source, obj, [display, gop, *includes],

@@ -89,7 +89,7 @@ class Hardware final : public Platform {
     struct Change { unsigned addr, mask, old; bool root; } saved[96]{};
     unsigned count = 0, boundary = 0;
     uint32_t addr[6]{}, active[5]{}, idle[5]{};
-    unsigned wmTarget=0;
+    unsigned wmTarget=0, checks=0;
     bool outstanding = false, ownDone = false;
     bool votes = false, rail = false, waitingDischarge = false, poisoned = false;
     bool poll(unsigned a, unsigned mask, unsigned expected);
@@ -130,6 +130,7 @@ class Hardware final : public Platform {
     bool faulted() final { return poisoned || dma.fault() || owner.receiverError(); }
     bool drain() final;
 public:
+    unsigned voteChecks() const { return checks; }
     Hardware(Machine &bus, Owner &o) : m(bus), owner(o), dma(bus,o) {}
     // Call only after capture returned ok. Pointer valid until discard().
     const void *data() const { return p ? nullptr : dma.data(); }

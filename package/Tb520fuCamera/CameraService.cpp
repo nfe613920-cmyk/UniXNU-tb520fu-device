@@ -26,6 +26,10 @@ bool Tb520fuCameraService::start(IOService *provider)
         return false;
     }
     registerService();
+#ifdef LAPIS_CAMERA_DIAGNOSTIC
+    extern void lapisProbeReady();
+    lapisProbeReady();
+#endif
     return true;
 }
 

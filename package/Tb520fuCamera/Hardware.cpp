@@ -55,6 +55,7 @@ void Hardware::write32(unsigned a, unsigned v)
 
 bool Hardware::claim(const Profile &v)
 {
+    checks=0;
     if (p || dma.pending() || dma.data() || v.slot>2) return false;
     constexpr unsigned pins[][5]={{0,0,4,0,7},{1,0,0,3,109},{0,1,1,1,15}};
     const auto &r=pins[v.slot];
@@ -304,6 +305,7 @@ bool Hardware::restoreVotes()
     bool ok=readMm0Locked(now) && (now==active[4] || now==idle[4]) &&
             sendLocked(addr+3,idle+3,2) && readMm0Locked(now) && now==idle[4] &&
             sendLocked(addr,idle,3);
+    if (ok) checks|=4;
     m.unlock(Shared::rpmh);
     return ok;
 }
@@ -321,9 +323,12 @@ bool Hardware::raiseLocked(const unsigned *minimum, const unsigned *levels)
     for (unsigned i=3;i<5;++i)
         if ((active[i]&0x60000000)!=0x60000000 || (active[i]&0x3fff)<32 ||
             ((active[i]>>14)&0x3fff)<32) return false;
+    checks=1; // original MM0 read twice
     votes=true;
-    return sendLocked(addr,active,3) && sendLocked(addr+3,active+3,2) &&
+    bool ok=sendLocked(addr,active,3) && sendLocked(addr+3,active+3,2) &&
            readMm0Locked(check) && check==active[4];
+    if (ok) checks|=2;
+    return ok;
 }
 
 bool Hardware::powerUp()

@@ -58,6 +58,18 @@ def check_tree(dtb):
             [0, 0x81c60000, 0, 0x20000], "CMD DB")
     require(get("/soc/rsc@17a00000", "reg")[-2:] == [0x17a20000, 0x10000], "RPMh")
     require(get("/soc/interrupt-controller@17100000", "reg")[:2] == [0x17100000, 0x10000], "GICD")
+    peers = ["cci0@ac15000", "cci1@ac16000", "cci2@ac17000", "cam-cpas@ac13000"]
+    peers += [f"csiphy{i}@{0xace4000+i*8192:x}" for i in range(6)]
+    peers += ["csid0@acb7000", "ife0@ac62000", "csid1@acb9000", "ife1@ac71000",
+              "csid2@acbb000", "ife2@ac80000", "csid-lite0@acca000", "ife-lite0@acca000",
+              "csid-lite1@accf000", "ife-lite1@accf000", "sfe0@ac9e000", "sfe1@aca6000",
+              "sfe2@acae000"]
+    board = header.parents[1] / "Tb520fuCamera/BoardServices.cpp"
+    ids = board.read_text().split("constexpr unsigned ids[]={")[1].split("}")[0]
+    intids = [int(i) for i in ids.split(",")]
+    require(len(peers) == len(set(intids)) == len(intids) and max(intids) == 720 and
+            all(get("/soc/qcom," + node, "interrupts") == [0, irq-32, 1]
+                for node, irq in zip(peers, intids)), "Titan peer interrupt mismatch")
     for node, spi in (("csid-lite0", 605), ("ife-lite0", 606)):
         require(get(f"/soc/qcom,{node}@acca000", "interrupts") == [0, spi, 1], "receiver SPI")
     require(get(ife, "cam-smmu-label", "s") == ["ife", "sfe"] and

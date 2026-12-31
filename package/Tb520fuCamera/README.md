@@ -1,4 +1,4 @@
-# TB520FU 三摄控制（dev，B-179）
+# TB520FU 三摄控制（dev，B-180）
 
 开发验证内核已离线链接相机和只读 IOKit 登记服务。未在实机运行，没有开机探测、采集或应用预览。只支持 HA2437CC 上 Android 相机服务加载的这组三个模组。其他批次不要直接使用。
 
@@ -21,7 +21,7 @@
 从工作区根运行，选择新的输出目录。第一步需要 B165/dlkm/lib/modules/ 下的 camera.ko 和 qti-ocp-notifier.ko、本地 CamX、build/PixelOS-1128/vendor_boot.img 与 liblz4.so.1。后两步使用现有 dual 目录的 dev XNU 目标、编译记录和链接归档。
 
 ```bash
-out=build/tb520fu-dev/B179-check
+out=build/tb520fu-dev/B180-check
 bash work/tb520fu/tests/check_camera.sh "$out"
 python3 -B work/tb520fu/tests/build_camera_objects.py "$out"
 python3 -B work/tb520fu/tests/link_camera_kernel.py "$out"
@@ -153,3 +153,18 @@ python3 -B work/tb520fu/tests/check_camera_firmware.py "$fw"
 - 写入器启动前复核物理反馈接口和 APSS 投票归属、使能、模式 7、880 mV。live.dtb 中 PM8550VE SID 8 的调试总线选择熔丝 bit 18，两套系统的 spmi-pmic-arb-debug.ko 都有禁用时返回 ENODEV 的分支。未读取熔丝，节点存在不能证明电压可测或其他投票方均已退出。
 - 写入器启动前和撤销流路由前，在共享锁内核对 SMMU 上下文、ACTLR、ASID 和两个 TTBR。上下文被替换时保留映射等待恢复，避免覆盖其他所有者。该检查依赖既有访问许可，不能证明 XPU 授权。
 - 复核命令沿用 B-178。ProbeBlockers=0，PolicyBlockers=0x31，保持 offline。模拟反馈、故障注入和内核重链均不能证明真机已出帧。
+
+## B-180　独立身份诊断内核（未上机）
+
+默认构建仍然只登记服务。仅在主机验证第二步给 build_camera_objects.py 的输出目录后追加 `--probe`，才编入 ProbeDiagnostic 和 ProbeSysctl。每种构建使用新目录。链接脚本核验两个 SYSCTL 启动项只在诊断内核出现。注册成功后只初始化常驻对象，启动、状态查询和读取命令值均不会触发相机上电。
+
+默认 GOP 直接扫描路径会令 linearReady 为假，隐私点无法显示在正被扫描的表面。仅诊断内核把图层选择与 startDirect 固定为现有复制路径，配套启动参数 dpu-scanout=1、vsync=120、vsync-fixed=1。实际线性布局、背光和物理边沿仍须通过运行时校验。额外检查三路 CCI、CPAS、六路 PHY、五对 CSID/IFE 和三路 SFE 的 23 条中断，进入时全部必须静默。运行中只允许当前通道预期的 pending 位，不清除其他设备中断。
+
+### 验证顺序与停止条件
+
+未经独立授权不引导、不写控制项。此前 B-153 和 B-157 临时引导失败后曾需恢复 A 槽。此镜像沿用 dev v4 封装，未解决引导器问题。首先应在 Android 现状下核实已有日志及受支持的板级证据，不尝试未授权 MMIO。
+
+- 诊断系统的 hw.tb520fu_camera_status 只查询软件状态。missing 各位 1、2、4、8、16、32、64 依次表示缺线性 GOP、LDOI3、GPU MX、Iris ARC、背光、近期垂直同步、显示写入互斥。零值不授予硬件权限。
+- kern.tb520fu_camera_probe 仅允许特权写入。1、2、3 分别为后主、前摄、微距的寄存器只读预检，申请临时互斥并只读 GIC、Titan、RSC、CMD DB 和显示配置，不触发 TCS 或写入帧缓冲。成功后 checked 为对应编号，stage 为 checked。预检不验证真实 MM0 投票。
+- 11、12、13 必须紧随对应预检，执行一次真实上电、CCI 身份读取和下电，涉及寄存器及共享电源变更。仅限另行授权。重新获取全部租约，显示隐私点并确认两个物理边沿。不会配置 CSI、LDOI2、SMMU 或帧 DMA。每模组每次启动至多尝试一次。result=0、pending=0、votes=7 时才发布 ID。votes 的 1、2、4 分别表示原票双读、升票回读、回滚校验。期望芯片/模块号依次为 13a0/13a0、13a2/13ad、eb52/eb52（十六进制）。
+- 任一探测失败立即停止。stopped=1 时不再启动下一路。pending=1 表示清理尚未完成，保留对象和租约，99 仅重试 close，不再次探测。清理成功也不补发 ID。无图像输出入口。生产采集 PolicyBlockers=0x31，仍需 LDOI2 物理测量与全投票方仲裁、CSIPHY 普通采集位定义、指定 bank XPU 许可。

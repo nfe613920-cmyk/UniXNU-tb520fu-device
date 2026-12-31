@@ -15,6 +15,7 @@ class Session final {
     Sensor sensor;
 public:
     explicit Session(const Services &services);
+    unsigned voteChecks() const { return hardware.voteChecks(); }
     Result probe(unsigned slot, Identity *out=nullptr);
     Result capture(unsigned slot, const void *&raw);
     bool readRow(unsigned row,uint16_t *dst,unsigned pixels) const;
