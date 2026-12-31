@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #pragma once
+#include <stddef.h>
 #include "Session.h"
 #include "BoardPolicy.h"
 
@@ -51,6 +52,7 @@ class BoardCamera final {
 public:
     explicit BoardCamera(const BoardPolicy &policy)
         : services(resources,policy),session(services.callbacks()) {}
+    static void *operator new(size_t, void *p) noexcept { return p; }
     bool preflight(unsigned slot) { return services.preflight(slot); }
     const char *lastStage() const { return services.lastStage(); }
     unsigned voteChecks() const { return session.voteChecks(); }

@@ -4,6 +4,16 @@
 #include "Controller.h"
 #include "BoardPolicy.h"
 
+#ifdef LAPIS_CAMERA_DIAGNOSTIC
+extern "C" void lapis_cam_cap_fail(unsigned step, unsigned val, unsigned aux);
+static bool rxFail(unsigned step, unsigned val = 0, unsigned aux = 0) {
+    lapis_cam_cap_fail(step, val, aux);
+    return false;
+}
+#else
+static bool rxFail(unsigned, unsigned = 0, unsigned = 0) { return false; }
+#endif
+
 namespace lapis_camera {
 namespace {
 constexpr unsigned cam = 0xade0000, titan = cam + 0x132bc, cpas = 0xac13000;
@@ -176,7 +186,7 @@ bool Controller::startPhy(unsigned base, const Buffer &b)
         phy.put(0x102c+4*i,BoardPolicy::phyEnable(i));
     hw.waitUs(100);
     for (unsigned i=0;i<11;++i)
-        if (phy.get(0x102c+4*i)!=BoardPolicy::phyEnable(i)) return false;
+        if (phy.get(0x102c+4*i)!=BoardPolicy::phyEnable(i)) return rxFail(430, i, phy.get(0x102c+4*i));
     phy.put(0x1000, 2);
     hw.waitUs(5);
     return true;
@@ -240,26 +250,31 @@ bool Controller::receiver(const Profile &v, bool arm)
     const unsigned bytes=format.bytes();
     Buffer b{};
     if (mapped || !hw.route(v.phy, v.mclk) || !routeMatches() ||
-        !hw.mapFrame(stride, v.height(), bytes, b)) return false;
+        !hw.mapFrame(stride, v.height(), bytes, b)) return rxFail(431, mapped, 0);
     mapped = true;
     if (v.slot>=3 || b.settle!=BoardPolicy::settle(v.slot) || b.laneMask!=BoardPolicy::lanes(v.slot) ||
         b.iova<0x100000 || (b.iova & 255) || b.iova > (1ull<<36)-0x100000-bytes ||
-        b.capacity < bytes || hw.faulted() || (wm.get(0x00) & 1)) return false;
+        b.capacity < bytes || hw.faulted() || (wm.get(0x00) & 1)) return rxFail(432, wm.get(0x00), hw.faulted());
     if (!startPhy(phy.base,b)) return false;
     f.put(0x200, 0);
     f.put(0x204, 0);
     f.put(0x84, ~0u);
     f.put(0x14, 1);
-    if (f.get(0x7c) & 1) return false;
+    if (f.get(0x7c) & 1) return rxFail(433, f.get(0x7c), 0);
     f.put(0xc, 0x11);
     f.put(0x10, 2);
-    if (!poll(f.base+0x7c, 1, 1)) return false;
+    if (!poll(f.base+0x7c, 1, 1)) return rxFail(433, f.get(0x7c), 1);
     // Disarm the previous capture and reset only the long-packet strobe.
     f.put(0x208,0);
     f.put(0x20c,1);
     constexpr unsigned clear[] = {0x84, 0x94, 0xa4, 0xf4};
     for (unsigned a : clear) f.put(a, ~0u);
     f.put(0x14, 1);
+#ifdef LAPIS_CAMERA_DIAGNOSTIC
+    // SM8650 CSID-Lite0 *_IRQ_CLEAR registers are not self-clearing: zero them
+    // after IRQ_CMD_CLEAR so later 0x14=1 strobes do not wipe RX_IRQ_STATUS (0x9c).
+    for (unsigned a : clear) f.put(a, 0);
+#endif
     Port vfe{hw, vfeBase()};
     if (full) {
         // The resource owner supplies clocks, GDSC and CSID_TOP routing.
@@ -277,13 +292,19 @@ bool Controller::receiver(const Profile &v, bool arm)
     busPort.put(0x30, 1);
     busPort.put(0x18, full ? doneMask()|0xdc000000u : ~0u);
     if (!full) busPort.put(0x60, ~0u);
-    if (f.get(0xec) || busPort.get(0x28) || f.get(0x8c) || (f.get(0x9c)&0x100)) return false;
+    if (f.get(0xec) || busPort.get(0x28) || f.get(0x8c) || (f.get(0x9c)&0x100))
+        return rxFail(434, f.get(0xec), busPort.get(0x28));
     completed = false;
     writing = true;
     // CSID880 and Lite880 RDI0 support MIPI packing. Decode RAW10 (2), not
     // payload-only (15). Count lines and pixels before accepting WM done.
     constexpr unsigned cfg0=(1u<<31)|(0x2bu<<16)|(2u<<12)|(2u<<8)|(1u<<6);
+#ifdef LAPIS_CAMERA_DIAGNOSTIC
+    // Enable BIT(1) FORMAT_MEASURE_EN alongside MIPI packing (BIT(15)) and timestamp (BIT(3)).
+    constexpr unsigned cfg1=(1u<<15)|(1u<<3)|(1u<<1);
+#else
     constexpr unsigned cfg1=(1u<<15)|(1u<<3);
+#endif
     expectedFrame=(format.height<<16)|format.width;
     wmAddress=uint32_t(b.iova>>8);
     f.put(0x500, cfg0);
@@ -307,7 +328,7 @@ bool Controller::receiver(const Profile &v, bool arm)
     f.put(0x208,capture);
     if (f.get(0x208)!=capture || !routeMatches()) return false;
     wm.put(0x00, 1);
-    if (wm.get(0x00)!=1) return false;
+    if (wm.get(0x00)!=1) return rxFail(435, wm.get(0x00), 0);
     constexpr unsigned masks[] = {0x80,0x90,0xa0,0xf0};
     for (unsigned a : masks) f.put(a, ~0u);
     f.put(0x18, 0x100010);
@@ -325,39 +346,90 @@ bool Controller::rawPacket(Port &f)
     if (rx==~0u || !(rx&0x100)) return false;
     unsigned header=f.get(0x220), footer=f.get(0x228);
     unsigned bytes=(expectedFrame&0xffff)/4*5;
+#ifdef LAPIS_CAMERA_DIAGNOSTIC
+    // On live streaming SM8650 silicon, 0x228 updates on each incoming line
+    // (~21 us/line), so a second read of 0x228 observes the next line's CRC.
+    return (header&0x07ffffff)==((0x2bu<<16)|bytes) &&
+           (footer>>16)==(footer&0xffff) && !hw.faulted();
+#else
     return (header&0x07ffffff)==((0x2bu<<16)|bytes) &&
            (footer>>16)==(footer&0xffff) && f.get(0x220)==header &&
            f.get(0x228)==footer && !hw.faulted();
+#endif
 }
 
 Result Controller::waitFrame()
 {
     Port f{hw, csidBase()}, busPort{hw, busBase()}, wm{hw, writerBase()};
     bool sof = false, eof = false, done = false;
+#ifdef LAPIS_CAMERA_DIAGNOSTIC
+    for (unsigned i = 0; i < 2000; ++i) {
+#else
     for (unsigned i = 0; i < 500; ++i) {
+#endif
         const unsigned rdi = f.get(0xec), bus = busPort.get(0x28);
-        if (hw.faulted() || !routeMatches() || writerFault(busPort,bus)) return Result::fault;
-        if (rdi & 16) {
-            if (sof) return Result::fault;
-            sof = true;
+#ifdef LAPIS_CAMERA_DIAGNOSTIC
+        const unsigned bd = full ? 0u : f.get(0x8c);
+#else
+        const unsigned bd = 0u;
+#endif
+        if (hw.faulted() || !routeMatches() || writerFault(busPort,bus)) {
+            rxFail(436, rdi, bus);
+            return Result::fault;
         }
-        if (!sof && ((rdi & 8) || (bus & doneMask()))) return Result::fault;
+        bool secondSof = false;
+        if (rdi & 16) {
+            if (sof) secondSof = true;
+            else sof = true;
+        }
+        if (!sof && ((rdi & 8) || (bus & doneMask()) || bd)) {
+            rxFail(437, rdi, bus | bd);
+            return Result::fault;
+        }
         eof |= (rdi & 8) != 0;
         // VFE bus v3 returns the consumed image base in ADDR_STATUS_0.
         // Read before W1C. A completion for a different target is invalid.
-        if (bus & doneMask()) {
-            if (done || wm.get(0x78)!=wmAddress) return Result::fault;
+        if ((bus & doneMask()) || bd) {
+            unsigned addrSt = wm.get(0x78);
+            if (done || addrSt!=wmAddress) {
+                rxFail(438, addrSt, wmAddress);
+                return Result::fault;
+            }
             done=true;
         }
-        if (rdi) { f.put(0xf4, rdi); f.put(0x14, 1); }
+        if (rdi) { f.put(0xf4, rdi); f.put(0x14, 1);
+#ifdef LAPIS_CAMERA_DIAGNOSTIC
+            f.put(0xf4, 0);
+#endif
+        }
+        if (bd)  { f.put(0x94, bd);  f.put(0x14, 1);
+#ifdef LAPIS_CAMERA_DIAGNOSTIC
+            f.put(0x94, 0);
+#endif
+        }
         if (bus) { busPort.put(0x20, bus); busPort.put(0x30, 1); }
         if (sof && eof && done) {
-            if (f.get(0x588)!=expectedFrame || !rawPacket(f)) return Result::fault;
+            unsigned meas = f.get(0x588);
+#ifdef LAPIS_CAMERA_DIAGNOSTIC
+            if (meas && meas!=expectedFrame) { rxFail(439, meas, expectedFrame); return Result::fault; }
+#else
+            if (meas!=expectedFrame) { rxFail(439, meas, expectedFrame); return Result::fault; }
+#endif
+            if (!rawPacket(f)) { rxFail(440, f.get(0x220), f.get(0x228)); return Result::fault; }
             completed = true;
             return Result::ok;
         }
+        if (secondSof) {
+            rxFail(437, rdi, bus | bd);
+            return Result::fault;
+        }
+#ifdef LAPIS_CAMERA_DIAGNOSTIC
+        hw.waitUs(250);
+#else
         hw.waitUs(1000);
+#endif
     }
+    rxFail(441, (sof?1u:0u)|(eof?2u:0u)|(done?4u:0u), f.get(0x240));
     return Result::timeout;
 }
 }

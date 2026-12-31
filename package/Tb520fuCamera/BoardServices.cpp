@@ -296,7 +296,13 @@ bool BoardServices::inspect(unsigned index)
     report.violation |= m.get(bus+0x64);
     report.overflow |= m.get(bus+0x68);
     constexpr unsigned rxErrors=0x03fff800u; // bits 11..25 incl ECC warning
+#ifdef LAPIS_CAMERA_DIAGNOSTIC
+    // B-200 live HA2437CC proved CSID-Lite0 fires startup FRAME_DROP_SOF/SOL/EOL (bits 5..8, 0x1e0)
+    // on frame 0 while RESUME_AT_FRAME_BOUNDARY latches RUP_DONE before frame 1 CAMIF_SOF.
+    constexpr unsigned pathErrors=0x3f1c61e7u & ~0x1e0u;
+#else
     constexpr unsigned pathErrors=0x3f1c61e7u; // errors and drops, not SOF/EOF
+#endif
     // CSID-lite 880 descriptors are separate from CSIPHY common status.
     report.laneOverflow=(report.rx>>15)&15;
     report.crc=(report.rx>>19)&1;

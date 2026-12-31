@@ -50,6 +50,7 @@ class XnuMachine final : public Machine {
     unsigned irq(unsigned mask, unsigned value) final;
     bool lookup(const char *name, QcomRpmhResource &res) final;
     bool allocate(Memory &, unsigned bytes, unsigned bits) final;
+    bool segment(const Memory &, unsigned offset, uint64_t &pa, unsigned &len) final;
     void freeMemory(Memory &) final;
     void sync(Memory &, bool forCpu) final;
     ArmSmmu4KIo registers(unsigned,unsigned) final;

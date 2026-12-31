@@ -101,23 +101,39 @@ bool XnuMachine::lookup(const char *name, QcomRpmhResource &res)
 bool XnuMachine::allocate(Memory &out, unsigned bytes, unsigned bits)
 {
     // A complete XNU page per allocation; never expose allocator neighbours.
+    // Page tables (16 KiB = 1 XNU page) stay physically contiguous; multi-MiB
+    // frame buffers use non-contiguous pages mapped contiguously via SMMU 4K.
     unsigned size=(bytes+16383)&~16383u;
     uint64_t limit=1ull<<bits;
+    IOOptionBits opts=IOOptionBits(kIODirectionInOut);
+    if (size<=16384) opts|=IOOptionBits(kIOMemoryPhysicallyContiguous);
     auto *desc=IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
-        IOOptionBits(kIODirectionInOut)|IOOptionBits(kIOMemoryPhysicallyContiguous),
-        size,(limit-1)&~16383ull);
+        opts,size,(limit-1)&~16383ull);
     if (!desc) return false;
     if (desc->prepare()!=kIOReturnSuccess) { desc->release(); return false; }
     IOByteCount len=0;
     auto pa=desc->getPhysicalSegment(0,&len,kIOMemoryMapperNone);
     auto *va=desc->getBytesNoCopy();
-    if (!pa || (pa&16383) || pa>limit-size || !va || (uintptr_t(va)&16383) || len<size) {
+    if (!pa || (pa&16383) || !va || (uintptr_t(va)&16383) ||
+        len<16384 || (size<=16384 && (pa>limit-size || len<size))) {
         desc->complete();
         desc->release();
         return false;
     }
     bzero(va,size);
     out={va,pa,size,desc};
+    return true;
+}
+bool XnuMachine::segment(const Memory &mem, unsigned offset, uint64_t &pa, unsigned &len)
+{
+    auto *desc=static_cast<IOBufferMemoryDescriptor *>(mem.handle);
+    if (!desc || offset>=mem.bytes) return false;
+    IOByteCount segLen=0;
+    auto addr=desc->getPhysicalSegment(offset,&segLen,kIOMemoryMapperNone);
+    if (!addr || !segLen || (addr&4095) || (segLen&4095)) return false;
+    pa=addr;
+    unsigned rem=mem.bytes-offset;
+    len=segLen>rem ? rem : unsigned(segLen);
     return true;
 }
 void XnuMachine::freeMemory(Memory &mem)

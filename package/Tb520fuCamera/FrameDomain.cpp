@@ -3,6 +3,15 @@
 // One private, contiguous, page-rounded frame. No identity or bypass fallback.
 #include "BankWindow.h"
 
+#ifdef LAPIS_CAMERA_DIAGNOSTIC
+extern "C" void lapis_cam_cap_fail(unsigned step, unsigned val, unsigned aux);
+static void smmuFail(unsigned step, unsigned val = 0, unsigned aux = 0) {
+    lapis_cam_cap_fail(step, val, aux);
+}
+#else
+static void smmuFail(unsigned, unsigned = 0, unsigned = 0) {}
+#endif
+
 namespace lapis_camera {
 namespace {
 constexpr unsigned base = SM8550_APPS_SMMU_BASE, iova = 0x200000, budget = 2000;
@@ -22,7 +31,7 @@ bool FrameDomain::attach(Raw10 format, Buffer &b)
         bool resume=parkedBank!=~0u;
         if ((resume && owner.grantedBank()!=parkedBank) || !owner.geometry(layout) ||
             !window.pick(d,resume) || d.count!=2 ||
-            !owner.routes(d.slots[0],d.slots[1])) break;
+            !owner.routes(d.slots[0],d.slots[1])) { smmuFail(420, layout, owner.grantedBank()); break; }
         // Only this FrameDomain can reuse its own disabled, synchronized
         // context. The board-level reservation alone cannot establish that.
         if (resume) {
@@ -38,11 +47,21 @@ bool FrameDomain::attach(Raw10 format, Buffer &b)
         unsigned code = (d.id2>>4)&15;
         if (code >= 6) break;
         unsigned bits = widths[code], length = (bytes+4095)&~4095u;
-        if (!m.allocate(tables,16384,bits) || !m.allocate(frame,length,bits)) break;
+        if (!m.allocate(tables,16384,bits) || !m.allocate(frame,length,bits)) { smmuFail(421, length, bits); break; }
         config = {32,bits,tables.pa,1024};
-        ArmSmmu4KRange range{iova,frame.pa,length,ArmSmmu4KRead|ArmSmmu4KWrite,1,3};
-        if (ArmSmmu4KBuild(&config,&range,1,static_cast<uint64_t *>(tables.va),4,&result)
-            || result.leaf_pages != length/4096) break;
+        static ArmSmmu4KRange ranges[260];
+        unsigned rcount = 0, off = 0;
+        while (off < length && rcount < 260) {
+            uint64_t segPa = 0;
+            unsigned segLen = 0;
+            if (!m.segment(frame, off, segPa, segLen) || !segLen || (segPa & 4095) || (segLen & 4095)) break;
+            unsigned chunk = segLen > (length - off) ? (length - off) : segLen;
+            ranges[rcount++] = {iova + off, segPa, chunk, ArmSmmu4KRead|ArmSmmu4KWrite, 1, 3};
+            off += chunk;
+        }
+        if (off != length || !rcount ||
+            ArmSmmu4KBuild(&config,ranges,rcount,static_cast<uint64_t *>(tables.va),4,&result)
+            || result.leaf_pages != length/4096) { smmuFail(428, off, rcount); break; }
         // The WM is allowed its full 256-byte increment, but no part of
         // the remaining mapped page. Seed the tail before cache clean.
         if (frame.bytes<length) break;
@@ -54,11 +73,11 @@ bool FrameDomain::attach(Raw10 format, Buffer &b)
         m.sync(tables,false);
         context = {&config,nullptr,&result,nullptr,d.id0,d.id2,d.asid,0,0,1,0};
         cb = (d.pages+d.bank)*4096;
-        if (!authorized() || !owner.bankIrq(d.bank,true)) break;
+        if (!authorized() || !owner.bankIrq(d.bank,true)) { smmuFail(422, d.bank, 0); break; }
         irq = claimed = true;
         oldActlr = rd(&m,cb+4);
         wr(&m,cb+4,oldActlr|1); // lapis qcom,actlr <0x800 0x20 1>
-        if (rd(&m,cb+4)!=(oldActlr|1)) break;
+        if (rd(&m,cb+4)!=(oldActlr|1)) { smmuFail(423, oldActlr, rd(&m,cb+4)); break; }
         ArmSmmu4KProgramResult r{};
         auto kit = m.registers(cb,d.bank);
         parked={};
@@ -66,10 +85,10 @@ bool FrameDomain::attach(Raw10 format, Buffer &b)
         programmed = r.must_retain_tables || r.enabled;
         if (status || !r.enabled || !r.readback_valid || r.context_offset!=cb ||
             r.readback.ttbr0!=((uint64_t(d.asid)<<48)|tables.pa) ||
-            r.readback.ttbr1!=(uint64_t(d.asid)<<48)) break;
+            r.readback.ttbr1!=(uint64_t(d.asid)<<48)) { smmuFail(424, unsigned(status), r.enabled); break; }
         parked=r.readback;
         checkSlots = true;
-        if (sm8550_apps_smmu_route(&io,&d)) break;
+        if (sm8550_apps_smmu_route(&io,&d)) { smmuFail(425, d.slots[0], d.slots[1]); break; }
         b.iova = iova;
         b.capacity = length;
         ok = true;
@@ -211,8 +230,8 @@ bool FrameDomain::detach(Raw10 format, bool ownDone)
     bad |= owner.receiverError();
     m.sync(frame,true);
     for (unsigned i=payload;i<((payload+4095)&~4095u);++i)
-        if (static_cast<uint8_t *>(frame.va)[i]!=uint8_t(i^0xa5)) { bad=true; break; }
-    if (ownDone && !bad && !format.markers(frame.va,false)) bad=true;
+        if (static_cast<uint8_t *>(frame.va)[i]!=uint8_t(i^0xa5)) { smmuFail(426, i, static_cast<uint8_t *>(frame.va)[i]); bad=true; break; }
+    if (ownDone && !bad && !format.markers(frame.va,false)) { smmuFail(427, payload, static_cast<uint8_t *>(frame.va)[0]); bad=true; }
     exposed = ownDone && !bad;
     if (!exposed) discard();
     return !bad;

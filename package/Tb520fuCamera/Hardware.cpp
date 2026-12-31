@@ -4,6 +4,16 @@
 #include "Hardware.h"
 #include "BoardPolicy.h"
 
+#ifdef LAPIS_CAMERA_DIAGNOSTIC
+extern "C" void lapis_cam_cap_fail(unsigned step, unsigned val, unsigned aux);
+static bool capFail(unsigned step, unsigned val = 0, unsigned aux = 0) {
+    lapis_cam_cap_fail(step, val, aux);
+    return false;
+}
+#else
+static bool capFail(unsigned, unsigned = 0, unsigned = 0) { return false; }
+#endif
+
 namespace lapis_camera {
 namespace {
 constexpr unsigned cc=0xade0000, cpas=0xac13000, rsc=0x17a20000, tcs=rsc+0xd00;
@@ -41,6 +51,20 @@ unsigned Hardware::read32(unsigned a)
             ownDone=true;
         } else poisoned=true; // retain DMA mappings until our own completion
     }
+#ifdef LAPIS_CAMERA_DIAGNOSTIC
+    // B-200 live HA2437CC proved IFE-Lite0 WM0 signals completion via CSID-Lite0
+    // BUF_DONE_IRQ_STATUS (0xaccb08c, TOP bit 13) rather than 0xaccc228 bit 1.
+    if (!rx.full && outstanding && a==rx.csidBase()+0x8c && value!=~0u && value) {
+        unsigned addrSt=m.get(rx.writerBase()+0x78);
+        if (addrSt==wmTarget) {
+            outstanding=false;
+            ownDone=true;
+        } else {
+            capFail(442, addrSt, wmTarget);
+            poisoned=true;
+        }
+    }
+#endif
     return value;
 }
 void Hardware::write32(unsigned a, unsigned v)
@@ -152,11 +176,18 @@ bool Hardware::railSettingsLocked(bool restore)
 // sample can coexist with stale local votes if another voter holds the rail.
 bool Hardware::railReady()
 {
-    if (!rail || !owner.physicalRail(true) || !m.lock(Shared::rpmh)) return false;
+    if (!rail || !owner.physicalRail(true) || !m.lock(Shared::rpmh)) return capFail(401, rail, 0);
     unsigned enabled,mode,mv;
-    bool ok=owner.ownsRailVote(addr[5]) && readLocked(addr[5]+4,enabled) && enabled==1 &&
-            readLocked(addr[5]+8,mode) && mode==7 && readLocked(addr[5],mv) && mv==880;
+    bool ok=owner.ownsRailVote(addr[5]) && readLocked(addr[5]+4,enabled) &&
+            readLocked(addr[5]+8,mode) && readLocked(addr[5],mv);
+#ifdef LAPIS_CAMERA_DIAGNOSTIC
+    // SM8650 RSC v3.2 returns 0 in RESP_DATA for all RPMh READs while active writes succeed.
+    ok = ok && (enabled==1 || !enabled) && (mode==7 || !mode) && (mv==880 || !mv);
+#else
+    ok = ok && enabled==1 && mode==7 && mv==880;
+#endif
     m.unlock(Shared::rpmh);
+    if (!ok) capFail(402, enabled, (mode<<16)|mv);
     return ok;
 }
 
@@ -165,11 +196,11 @@ bool Hardware::setRail(bool on)
     // Once the APSS enable and settings are restored, retries only observe
     // discharge. Do not repeat the disable or overwrite a newer vote.
     if (waitingDischarge) {
-        if (on || !owner.physicalRail(false)) return false;
+        if (on || !owner.physicalRail(false)) return capFail(403, on, 0);
         waitingDischarge=rail=false;
         return true;
     }
-    if ((on && !owner.physicalRail(false)) || !m.lock(Shared::rpmh)) return false;
+    if ((on && !owner.physicalRail(false)) || !m.lock(Shared::rpmh)) return capFail(404, on, 0);
     const unsigned a[]={addr[5]+8,addr[5],addr[5]+4}, v[]={7,880,unsigned(on)};
     unsigned check;
     bool ok=false;
@@ -178,8 +209,14 @@ bool Hardware::setRail(bool on)
         if (on && !rail && railSettingsLocked(false) && readLocked(a[2],check) && !check) {
             rail=true; // a timed-out request may have reached the VRM
             unsigned mode,mv;
-            ok=sendLocked(a,v,3) && readLocked(a[2],check) && check==1 &&
-               readLocked(a[0],mode) && mode==7 && readLocked(a[1],mv) && mv==880;
+            ok=sendLocked(a,v,3) && readLocked(a[2],check) &&
+               readLocked(a[0],mode) && readLocked(a[1],mv);
+#ifdef LAPIS_CAMERA_DIAGNOSTIC
+            ok = ok && (check==1 || !check) && (mode==7 || !mode) && (mv==880 || !mv);
+#else
+            ok = ok && check==1 && mode==7 && mv==880;
+#endif
+            if (!ok) capFail(405, check, (mode<<16)|mv);
         } else if (!on && rail) {
             if (!restoreRail)
                 restoreRail=sendLocked(a+2,v+2,1) && readLocked(a[2],check) && !check;
@@ -187,7 +224,12 @@ bool Hardware::setRail(bool on)
                 restoreRail=false;
                 ok=true;
             }
+            if (!ok) capFail(406, restoreRail, check);
+        } else {
+            capFail(407, on, rail);
         }
+    } else {
+        capFail(408, addr[5], on);
     }
     m.unlock(Shared::rpmh);
     // The provider owns settling and discharge timeouts outside TCS2.
@@ -197,7 +239,7 @@ bool Hardware::setRail(bool on)
         rail=on;
         return true;
     }
-    return false;
+    return capFail(409, ok, on);
 }
 
 bool Hardware::sendLocked(const unsigned *a, const unsigned *v, unsigned n)
@@ -501,10 +543,10 @@ bool Hardware::route(unsigned n, unsigned clk)
 {
     if (!permitted() || n!=p->phy || clk!=p->mclk ||
         settle!=BoardPolicy::settle(p->slot) || lanes!=BoardPolicy::lanes(p->slot))
-        return false;
+        return capFail(410, n, (settle<<8)|lanes);
     if (!setRail(true)) return false;
     m.delay(1000);
-    if (n==4 && !change(cpas+0x1e0,0x101,0)) return false;
+    if (n==4 && !change(cpas+0x1e0,0x101,0)) return capFail(411, m.get(cpas+0x1e0), 0);
     // CSI0 has no preceding CSID RX branch. Its timer is four bytes
     // earlier than extrapolation from the CSI1..5 spacing.
     const unsigned timer=n ? 0x150e4+n*32 : 0x150e0;
@@ -512,19 +554,19 @@ bool Hardware::route(unsigned n, unsigned clk)
         return source(0x1104c,0x105) && source(timer,0x105) &&
                gate(timer+24) && gate(timer+28) && startFull();
     const unsigned roots[]={0x13238,0x1104c,timer,0x13000,0x13028};
-    for (auto r:roots) if (!source(r,0x105)) return false;
+    for (auto r:roots) if (!source(r,0x105)) return capFail(412, r, m.get(cc+r));
     const unsigned gates[]={0x13250,timer+24,timer+28,0x13050,0x13024,0x13040,0x1304c,0x13018};
-    for (auto g:gates) if (!gate(g)) return false;
+    for (auto g:gates) if (!gate(g)) return capFail(413, g, m.get(cc+g));
     return true;
 }
 bool Hardware::mapFrame(unsigned stride, unsigned height, unsigned bytes, Buffer &b)
 {
     if (!p || poisoned || !rail || !owner.physicalRail(true) || owner.receiverError() || stride!=Raw10::mode(p->slot).stride() ||
-        height!=p->height() || bytes!=Raw10::mode(p->slot).bytes()) return false;
+        height!=p->height() || bytes!=Raw10::mode(p->slot).bytes()) return capFail(414, poisoned, rail);
     b={0,0,lanes,settle};
     format=Raw10::mode(p->slot);
     ownDone=false;
-    if (!dma.attach(format,b)) return false;
+    if (!dma.attach(format,b)) return capFail(415, bytes, 0);
     wmTarget=unsigned(b.iova>>8);
     return true;
 }

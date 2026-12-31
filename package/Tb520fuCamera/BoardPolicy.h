@@ -70,6 +70,25 @@ public:
     bool ready(bool capture=true) const {
         return !blockers(capture);
     }
+#ifdef LAPIS_CAMERA_DIAGNOSTIC
+    // Isolated development diagnostic policy only (IFE-Lite0, live-discovered
+    // Apps SMMU bank + SMR slots, diagnostic LDOI2 lease). Never compiled into
+    // release builds; BoardPolicy::platform() stays locked.
+    static BoardPolicy diagnostic(RailAuthority &authority, unsigned ldoAddr,
+                                  unsigned grantedBank, unsigned s0, unsigned s1) {
+        BoardPolicy p;
+        p.full=false;
+        p.ldo={ldoAddr,&authority};
+        p.acl={LapisSmmu::id1,0x15000000+LapisSmmu::offset(grantedBank),
+               0x800,0x820,true,true,true,true,true,true,s0,s1};
+        p.bank=grantedBank;
+        p.phyVerified=true;
+        p.phyError[10]=0x80u;
+        for (unsigned i=0;i<11;++i)
+            p.phyBenign[i]=phyEnable(i) & ~p.phyError[i];
+        return p;
+    }
+#endif
 #if defined(LAPIS_CAMERA_TEST) && !defined(KERNEL) && !defined(__APPLE__)
     static BoardPolicy model(RailAuthority &authority, unsigned blocked=0, unsigned mask=2, unsigned grantedBank=62) {
         BoardPolicy p;

@@ -46,6 +46,12 @@ struct Machine {
     virtual unsigned irq(unsigned mask, unsigned value) = 0;
     virtual bool lookup(const char *name, QcomRpmhResource &) = 0;
     virtual bool allocate(Memory &, unsigned bytes, unsigned bits) = 0;
+    virtual bool segment(const Memory &mem, unsigned offset, uint64_t &pa, unsigned &len) {
+        if (offset >= mem.bytes) return false;
+        pa = mem.pa + offset;
+        len = mem.bytes - offset;
+        return true;
+    }
     virtual void freeMemory(Memory &) = 0;
     virtual void sync(Memory &, bool forCpu) = 0;
     virtual ArmSmmu4KIo registers(unsigned contextOffset,unsigned bank) = 0;
