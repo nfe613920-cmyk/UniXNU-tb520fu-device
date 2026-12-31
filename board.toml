@@ -95,6 +95,12 @@ BUILDID_STRING = "tb520fu-clean-dev"
 
 [bootimg.image]
 header_version = 4
+# Both ZUXOS .186 and PixelOS lapis ABLs fall back to v4 offset 16 when boot AVB
+# properties are absent (e.g. standalone single-OS or vbmeta VERIFICATION_DISABLED)
+# and reject header os_version == 0 with EFI_INVALID_PARAMETER.
+# Values match ZUXOS .186 stock boot AVB properties (encoded header 0x1c0001a4).
+os_version = "14"
+os_patch_level = "2026-04-05"
 embed_ramdisk_in_kernel = true
 ramdisk_compression = "uefi-chunks"
 
