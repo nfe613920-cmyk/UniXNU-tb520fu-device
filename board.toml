@@ -95,6 +95,10 @@ BUILDID_STRING = "tb520fu-main"
 
 [bootimg.image]
 header_version = 4
+# Match stock ZUXOS 1.5.10.186 boot AVB metadata so standalone/temporary v4 boot
+# images pass the ABL header version fallback gate (0x1c0001a4) on ZUXOS & PixelOS.
+os_version = "14"
+os_patch_level = "2026-04-05"
 embed_ramdisk_in_kernel = true
 ramdisk_compression = "uefi-chunks"
 
