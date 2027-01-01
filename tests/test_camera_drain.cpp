@@ -20,6 +20,20 @@ struct Mock {
     bool detach() { assert(step++ == 5); return !(fault & 16); }
 };
 int main() {
+    for (int start = -1; start <= 1024; ++start) {
+        const int steps = (start + 31) / 32;
+        for (int fail = 0; fail <= steps; ++fail) {
+            int pos = start, writes = 0, ms = 0;
+            const bool ok = lapis_camera::parkGt9772b(pos, [&](int next) {
+                assert(next >= 0 && next < pos && pos - next <= 32);
+                return ++writes != fail;
+            }, [&](int delay) { ms += delay; });
+            if (start < 0 || start > 1023) assert(!ok && !writes && !ms);
+            else if (fail) assert(!ok && writes == fail && pos == start - 32*(fail-1) && ms == 3*(fail-1));
+            else assert(ok && !pos && writes == steps && ms == 3*steps + 10);
+        }
+    }
+    puts("GT9772B 1024 positions, invalid bounds and every failed step passed");
     for (unsigned faults = 0; faults < 32; ++faults) {
         Mock io{faults};
         int result = lapis_camera::drainStream(io);

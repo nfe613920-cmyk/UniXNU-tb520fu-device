@@ -218,6 +218,8 @@ struct StreamState {
     lapis_isp::AeAwbState isp{};
     int32_t  orientMask = 0;
     bool     vcmPresent = false;
+    int      focusDac = 0; // Last successful command, independent of the AF target.
+    unsigned parks = 0, parkErrors = 0;
     int32_t  focusPos = 420;
     int32_t  afMode = 1; // 0=manual, 1=auto
     uint32_t afState = 0; // 0=idle, 1=coarse, 2=fine, 3=locked
@@ -772,6 +774,7 @@ static void initGt9772bFocus(int32_t pos)
              cciWrite8(0u, 0u, 0x0cu, 0x07u, 0x7cu) &&
              cciWrite8_16(0u, 0u, 0x0cu, 0x03u, uint16_t(pos));
     }
+    if (ok) gS.focusDac = pos;
     gS.vcmPresent = ok;
 }
 
@@ -785,10 +788,10 @@ static void stepGt9772bFocus(int32_t *cur, int32_t target)
         if (d > 64) d = 64;
         else if (d < -64) d = -64;
         pos += d;
-        (void)cciWrite8_16(0u, 0u, 0x0cu, 0x03u, uint16_t(pos));
+        if (!cciWrite8_16(0u, 0u, 0x0cu, 0x03u, uint16_t(pos))) return;
+        *cur = pos;
         if (pos != target) IODelay(2000);
     }
-    *cur = pos;
 }
 
 static void startRearAfCoarse()
@@ -1144,7 +1147,6 @@ static void streamCaptureLoop(void *, wait_result_t)
     uint32_t writeSlot = 0;
     uint32_t lastExp = gS.isp.expLines;
     uint32_t lastGain = gS.isp.gainX1024;
-    int32_t  lastFocus = __atomic_load_n(&gS.focusPos, __ATOMIC_RELAXED);
     uint32_t tick = 0;
 
     while (!__atomic_load_n(&gS.streamStopReq, __ATOMIC_ACQUIRE)) {
@@ -1190,8 +1192,8 @@ static void streamCaptureLoop(void *, wait_result_t)
                 }
                 if (p.slot == kLapisCamRear && gS.vcmPresent) {
                     const int32_t wantFocus = __atomic_load_n(&gS.focusPos, __ATOMIC_RELAXED);
-                    if (wantFocus != lastFocus) {
-                        stepGt9772bFocus(&lastFocus, wantFocus);
+                    if (wantFocus != gS.focusDac) {
+                        stepGt9772bFocus(&gS.focusDac, wantFocus);
                     }
                 }
             }
@@ -1351,6 +1353,16 @@ int closeLocked()
         gS.quarantine = true;
         printf("TB520FU camera: close blocked err=%d addr=%x bank=%u\n", rc, gS.drainAddr, gS.smmuDom.bank);
         return EIO;
+    }
+    // Keep CCI and lens supply up through the final settling interval.
+    // A failed DAC write must not strand the sensor or delay power-down.
+    if (io.p.slot == kLapisCamRear && gS.vcmPresent) {
+        const bool parked = lapis_camera::parkGt9772b(gS.focusDac,
+            [](int pos) { return cciWrite8_16(0u, 0u, 0x0cu, 0x03u, uint16_t(pos)); },
+            [](unsigned ms) { IOSleep(ms); });
+        if (parked) ++gS.parks;
+        else ++gS.parkErrors;
+        gS.vcmPresent = false;
     }
     sensorPowerDown(io.p);
     camFabricDown(io.p, true);
@@ -1558,12 +1570,13 @@ extern "C" size_t tb520fu_cam_report(char *dst, size_t cap)
     if (!dst || !cap) return 0;
     int n = snprintf(dst, cap,
         "cam: stage=%u err=%d bank=%u present=(%u,%u,%u) ids=(0x%04x,0x%04x/0x%04x,0x%04x) "
-        "vcm=%u focus=%d af=(m=%d st=%u sh=%u best=%d)\n"
+        "vcm=%u focus=%d parks=%u parkErrors=%u af=(m=%d st=%u sh=%u best=%d)\n"
         "drains=%u addr=0x%x blocked=%u mapped=%u\nstream: active=%u cam=%u seq=%u ok=%u sof=%u bd=%u exp=%u gain=%u isp=%u awb=(%u,%u) rgb=(%u,%u,%u) y=(%u..%u) orient=0x%x\n",
         gS.stage, gS.lastErr, gS.smmuDom.bank,
         unsigned(gS.present[0]), unsigned(gS.present[1]), unsigned(gS.present[2]),
         gS.chipId[0], gS.chipId[1], gS.moduleId[1], gS.chipId[2],
         unsigned(gS.vcmPresent), int(__atomic_load_n(&gS.focusPos, __ATOMIC_RELAXED)),
+        gS.parks, gS.parkErrors,
         int(__atomic_load_n(&gS.afMode, __ATOMIC_RELAXED)), gS.afState, gS.afLastSharp, gS.afBestPos,
         gS.drains, gS.drainAddr, unsigned(gS.quarantine), unsigned(gS.smmuMapped),
         unsigned(gS.streamActive), gS.streamCam, gS.streamSeq, gS.streamFramesOk,
