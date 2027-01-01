@@ -26,6 +26,7 @@
 #include "Sensor.h"
 #include "Tb520fuIsp.h"
 #include "Tb520fuStream.h"
+#include "StreamDrain.h"
 
 extern "C" {
 IOLock  *lapis_apps_smmu_lock(void);
@@ -199,6 +200,8 @@ struct StreamState {
 
     // Active stream state
     bool     streamActive = false;
+    bool     quarantine = false;
+    uint32_t drainAddr = 0, drains = 0;
     uint32_t streamCam = 0;
     uint32_t streamW = 0, streamH = 0, streamStride = 0, streamBytes = 0;
     uint32_t streamSeq = 0;
@@ -887,7 +890,7 @@ static ArmSmmu4KIo makeSmmuRegOps()
 
 static bool smmuAttachPingPong()
 {
-    if (gS.smmuMapped) return true;
+    if (gS.smmuMapped) return false;
     if (!allocPingPongBuffers()) { gS.lastErr = -30; return false; }
 
     auto *l = lapis_apps_smmu_lock();
@@ -899,7 +902,10 @@ static bool smmuAttachPingPong()
         const sm8550_apps_smmu_io io{nullptr, smmuIoRd, smmuIoWr};
         sm8550_apps_smmu_domain dom{};
         if (gS.smmuBankSaved) {
-            dom = gS.smmuDom;
+            // SMR slots were released at close. They can now belong to another driver.
+            if (sm8550_apps_smmu_pick_camera(&io, gS.smmuDom.bank, true, &dom) != 0) {
+                gS.lastErr = -38; break;
+            }
         } else {
             const uint16_t sids[2] = {0x800u, 0x820u};
             if (sm8550_apps_smmu_pick(&io, sids, 2, &dom) != 0 || dom.count != 2) {
@@ -964,20 +970,34 @@ static bool smmuAttachPingPong()
     return ok;
 }
 
-static void smmuDetachPingPong()
+static bool smmuDetachPingPong()
 {
-    if (!gS.smmuMapped) return;
+    if (!gS.smmuMapped) return true;
     auto *l = lapis_apps_smmu_lock();
-    if (!l) return;
+    if (!l) return false;
     IOLockLock(l);
     const sm8550_apps_smmu_io io{nullptr, smmuIoRd, smmuIoWr};
-    (void)sm8550_apps_smmu_unroute(&io, &gS.smmuDom);
+    auto &dom = gS.smmuDom;
+    bool owned = dom.routed && dom.count == 2;
+    for (unsigned i = 0; owned && i < dom.count; ++i) {
+        owned = rd32(gS.smmu, 0x800u + 4u * dom.slots[i]) == (0x80000000u | dom.sids[i])
+             && rd32(gS.smmu, 0xc00u + 4u * dom.slots[i]) == dom.bank;
+    }
+    if (owned) {
+        sm8550_apps_smmu_unroute(&io, &dom);
+        for (unsigned i = 0; i < dom.count; ++i)
+            if (rd32(gS.smmu, 0x800u + 4u * dom.slots[i]) != 0u ||
+                rd32(gS.smmu, 0xc00u + 4u * dom.slots[i]) != (2u << 16)) owned = false;
+    }
     auto ops = makeSmmuRegOps();
     ArmSmmu4KProgramResult pr{};
-    (void)ArmSmmu4KDisableOwnedContext(&ops, gS.smmuDom.bank, &gS.smmuCtx, 2000, &pr);
-    wr32(gS.smmu, gS.smmuCbOff + 4u, gS.smmuOldActlr);
-    gS.smmuMapped = false;
+    if (owned && ArmSmmu4KDisableOwnedContext(&ops, dom.bank, &gS.smmuCtx, 2000, &pr)
+                 == ArmSmmu4KSuccess && pr.disabled_verified && !pr.must_retain_tables) {
+        wr32(gS.smmu, gS.smmuCbOff + 4u, gS.smmuOldActlr);
+        gS.smmuMapped = false;
+    }
     IOLockUnlock(l);
+    return !gS.smmuMapped;
 }
 
 // ============================================================================
@@ -1102,7 +1122,7 @@ static void ifeStartStream(const Profile &p, uint32_t height, uint32_t stride, u
     wr32(ife, 0x0018u, 0x00100010u);
 }
 
-static void ifeStopStream()
+static bool ifeStopStream()
 {
     Win &ife = gS.ife;
     wr32(ife, 0x1400u, 0u);
@@ -1110,7 +1130,7 @@ static void ifeStopStream()
     wr32(ife, 0x0204u, 0u);
     wr32(ife, 0x0200u, 0u);
     wr32(ife, 0x0500u, 0u);
-    (void)poll32(ife, 0x1400u, 1u, 0u, 500u);
+    return poll32(ife, 0x1400u, 1u, 0u, 500u);
 }
 
 // ============================================================================
@@ -1287,15 +1307,70 @@ extern "C" bool tb520fu_cam_is_present(uint32_t camIdx)
     return camIdx < kLapisCamCount && gS.present[camIdx];
 }
 
+namespace {
+struct StreamShutdown {
+    const Profile &p;
+    bool join() const {
+        __atomic_store_n(&gS.streamStopReq, true, __ATOMIC_RELEASE);
+        for (unsigned i = 0; i < 200; ++i) {
+            if (__atomic_load_n(&gS.streamThreadExited, __ATOMIC_ACQUIRE)) return true;
+            IOSleep(2);
+        }
+        return __atomic_load_n(&gS.streamThreadExited, __ATOMIC_ACQUIRE);
+    }
+    bool awaitFrame() const {
+        // The worker has stopped acknowledging interrupts and rearming WM0.
+        for (unsigned i = 0; i < 100; ++i) {
+            const auto bd = rd32(gS.ife, 0x008cu);
+            const auto bus = rd32(gS.ife, 0x1228u);
+            gS.drainAddr = rd32(gS.ife, 0x1478u);
+            if (lapis_camera::ownFrameDone(bd, bus, gS.drainAddr,
+                    unsigned(gS.slotIova[0] >> 8), unsigned(gS.slotIova[1] >> 8))) return true;
+            IOSleep(2);
+        }
+        return false;
+    }
+    bool stopSensor() const {
+        const bool ok = cciWriteTable(p, p.stop);
+        IOSleep(5);
+        return ok;
+    }
+    bool stopWriter() const { return ifeStopStream(); }
+    void settle() const { csiphyStop(p); IOSleep(40); }
+    bool detach() const { return smmuDetachPingPong(); }
+};
+
+// Called with gS.lock held. Never recycle an uncertain mapping or power down
+// a fabric that the capture thread may still be accessing.
+int closeLocked()
+{
+    StreamShutdown io{*kProfiles[gS.streamCam]};
+    const int rc = lapis_camera::drainStream(io);
+    if (rc) {
+        gS.lastErr = rc;
+        gS.quarantine = true;
+        printf("TB520FU camera: close blocked err=%d addr=%x bank=%u\n", rc, gS.drainAddr, gS.smmuDom.bank);
+        return EIO;
+    }
+    sensorPowerDown(io.p);
+    camFabricDown(io.p, true);
+    gS.streamActive = false;
+    ++gS.drains;
+    printf("TB520FU camera: closed cam=%u addr=%x drains=%u\n", gS.streamCam, gS.drainAddr, gS.drains);
+    return 0;
+}
+}
+
 extern "C" int tb520fu_cam_stream_open(uint32_t camIdx)
 {
     if (!gS.lock || camIdx >= kLapisCamCount) return EINVAL;
     IOLockLock(gS.lock);
-    if (gS.streamActive) {
-        if (gS.streamCam == camIdx) { IOLockUnlock(gS.lock); return 0; }
+    // The caller must close its own stream before changing cameras. A sysctl
+    // snapshot must never close or borrow an active Photo Booth stream.
+    if (gS.quarantine || gS.streamActive) {
+        const int rc = gS.quarantine ? EIO : EBUSY;
         IOLockUnlock(gS.lock);
-        tb520fu_cam_stream_close(gS.streamCam);
-        IOLockLock(gS.lock);
+        return rc;
     }
 
     const Profile &p = *kProfiles[camIdx];
@@ -1356,11 +1431,8 @@ extern "C" int tb520fu_cam_stream_open(uint32_t camIdx)
 
     if (!cciWriteTable(p, p.start)) {
         gS.lastErr = -41;
-        ifeStopStream();
-        csiphyStop(p);
-        sensorPowerDown(p);
-        camFabricDown(p, true);
-        smmuDetachPingPong();
+        gS.streamActive = true;
+        (void)closeLocked();
         IOLockUnlock(gS.lock);
         return EIO;
     }
@@ -1373,6 +1445,9 @@ extern "C" int tb520fu_cam_stream_open(uint32_t camIdx)
         thread_deallocate(thr);
     } else {
         __atomic_store_n(&gS.streamThreadExited, true, __ATOMIC_RELEASE);
+        (void)closeLocked();
+        IOLockUnlock(gS.lock);
+        return EIO;
     }
     IOLockUnlock(gS.lock);
     return 0;
@@ -1381,7 +1456,10 @@ extern "C" int tb520fu_cam_stream_open(uint32_t camIdx)
 extern "C" int tb520fu_cam_stream_grab_yuy2(uint32_t camIdx, uint8_t *dstYuy2, uint32_t *outSeq)
 {
     if (!dstYuy2 || camIdx >= kLapisCamCount) return EINVAL;
-    if (!gS.streamActive || gS.streamCam != camIdx) return ENODEV;
+    if (!gS.lock) return ENODEV;
+    IOLockLock(gS.lock);
+    struct Unlock { ~Unlock() { IOLockUnlock(gS.lock); } } unlock;
+    if (gS.quarantine || !gS.streamActive || gS.streamCam != camIdx) return ENODEV;
 
     const uint32_t wantPrev = outSeq ? *outSeq : 0u;
     uint32_t seq = __atomic_load_n(&gS.streamSeq, __ATOMIC_ACQUIRE);
@@ -1408,31 +1486,14 @@ extern "C" int tb520fu_cam_stream_grab_yuy2(uint32_t camIdx, uint8_t *dstYuy2, u
     return 0;
 }
 
-extern "C" void tb520fu_cam_stream_close(uint32_t camIdx)
+extern "C" int tb520fu_cam_stream_close(uint32_t camIdx)
 {
-    if (!gS.lock) return;
+    if (!gS.lock) return ENODEV;
     IOLockLock(gS.lock);
-    if (!gS.streamActive || (camIdx < kLapisCamCount && gS.streamCam != camIdx)) {
-        IOLockUnlock(gS.lock);
-        return;
-    }
-    __atomic_store_n(&gS.streamStopReq, true, __ATOMIC_RELEASE);
-    for (unsigned i = 0; i < 200u; ++i) {
-        if (__atomic_load_n(&gS.streamThreadExited, __ATOMIC_ACQUIRE)) break;
-        IOSleep(2);
-    }
-    const Profile &p = *kProfiles[gS.streamCam];
-    (void)cciWriteTable(p, p.stop);
-    IOSleep(5);
-    ifeStopStream();
-    csiphyStop(p);
-    // Allow any in-flight IFE-Lite0 burst to drain cleanly before unrouting SMMU.
-    IOSleep(40);
-    smmuDetachPingPong();
-    sensorPowerDown(p);
-    camFabricDown(p, true);
-    gS.streamActive = false;
+    int rc = gS.quarantine ? EIO : 0;
+    if (!rc && gS.streamActive && gS.streamCam == camIdx) rc = closeLocked();
     IOLockUnlock(gS.lock);
+    return rc;
 }
 
 extern "C" int tb520fu_cam_snap_test(int camSel)
@@ -1452,8 +1513,8 @@ extern "C" int tb520fu_cam_snap_test(int camSel)
         if (rc != 0) break;
     }
     if (rc == 0) gS.snapBytes = kLapisCamOutYuy2Bytes;
-    tb520fu_cam_stream_close(camIdx);
-    return rc;
+    const int stop = tb520fu_cam_stream_close(camIdx);
+    return rc ? rc : stop;
 }
 
 extern "C" int tb520fu_cam_copy_yuy2(void *ctx, int (*out)(void *, const void *, size_t))
@@ -1498,12 +1559,13 @@ extern "C" size_t tb520fu_cam_report(char *dst, size_t cap)
     int n = snprintf(dst, cap,
         "cam: stage=%u err=%d bank=%u present=(%u,%u,%u) ids=(0x%04x,0x%04x/0x%04x,0x%04x) "
         "vcm=%u focus=%d af=(m=%d st=%u sh=%u best=%d)\n"
-        "stream: active=%u cam=%u seq=%u ok=%u sof=%u bd=%u exp=%u gain=%u isp=%u awb=(%u,%u) rgb=(%u,%u,%u) y=(%u..%u) orient=0x%x\n",
+        "drains=%u addr=0x%x blocked=%u mapped=%u\nstream: active=%u cam=%u seq=%u ok=%u sof=%u bd=%u exp=%u gain=%u isp=%u awb=(%u,%u) rgb=(%u,%u,%u) y=(%u..%u) orient=0x%x\n",
         gS.stage, gS.lastErr, gS.smmuDom.bank,
         unsigned(gS.present[0]), unsigned(gS.present[1]), unsigned(gS.present[2]),
         gS.chipId[0], gS.chipId[1], gS.moduleId[1], gS.chipId[2],
         unsigned(gS.vcmPresent), int(__atomic_load_n(&gS.focusPos, __ATOMIC_RELAXED)),
         int(__atomic_load_n(&gS.afMode, __ATOMIC_RELAXED)), gS.afState, gS.afLastSharp, gS.afBestPos,
+        gS.drains, gS.drainAddr, unsigned(gS.quarantine), unsigned(gS.smmuMapped),
         unsigned(gS.streamActive), gS.streamCam, gS.streamSeq, gS.streamFramesOk,
         gS.streamSofCnt, gS.streamBdCnt,
         gS.isp.expLines, gS.isp.gainX1024, gS.isp.ispGain, gS.isp.awbRGain, gS.isp.awbBGain,

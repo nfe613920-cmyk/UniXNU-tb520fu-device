@@ -28,7 +28,7 @@ int    tb520fu_cam_is_enabled(void);
 bool   tb520fu_cam_is_present(uint32_t camIdx);
 int    tb520fu_cam_stream_open(uint32_t camIdx);
 int    tb520fu_cam_stream_grab_yuy2(uint32_t camIdx, uint8_t *dstYuy2, uint32_t *outSeq);
-void   tb520fu_cam_stream_close(uint32_t camIdx);
+int    tb520fu_cam_stream_close(uint32_t camIdx);
 int    tb520fu_cam_snap_test(int camSel);
 int    tb520fu_cam_copy_yuy2(void *ctx, int (*out)(void *, const void *, size_t));
 int    tb520fu_cam_get_focus(void);
