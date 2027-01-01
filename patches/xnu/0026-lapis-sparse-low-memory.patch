@@ -1,0 +1,200 @@
+Subject: [PATCH] arm64: append an opt-in, separately indexed lapis low RAM aperture
+
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -394,6 +394,9 @@
+  * with KERN_NO_SPACE. memory-outside=0 leaves the memory alone.
+  */
+ #define ARM_VM_OUTSIDE_RANGES 64
++/* Independent physical run, packed after the usual outside aperture in VA and PAI. */
++SECURITY_READ_ONLY_LATE(pmap_paddr_t) lapis_low_base;
++SECURITY_READ_ONLY_LATE(pmap_paddr_t) lapis_low_size;
+ SECURITY_READ_ONLY_LATE(pmap_paddr_t)                   arm_vm_outside_base;
+ SECURITY_READ_ONLY_LATE(pmap_paddr_t)                   arm_vm_outside_end;
+ SECURITY_READ_ONLY_LATE(vm_map_address_t)               arm_vm_outside_va;
+@@ -703,6 +706,49 @@
+ 	}
+ 	arm_vm_outside_base = low;
+ 	arm_vm_outside_end = high;
++
++	/* Only admit a contiguous prefix of the audited DXE pool. Require the
++	 * strict final EFI map and never join two runs across an allocation. */
++	uint32_t mib = 0, bs = 1, disk = 1, splash = 1;
++	const uint64_t first = 0xb8000000ULL;
++	if (!PE_parse_boot_argn("lapis-low", &mib, sizeof(mib)) ||
++	    !mib || mib > 352 || (mib % 32) || PAGE_SHIFT != 14 ||
++	    gDramBase != 0x880000000ULL || low != gDramBase ||
++	    !PE_parse_boot_argn("outside-bs", &bs, sizeof(bs)) || bs ||
++	    !PE_parse_boot_argn("payload-disk-outside", &disk, sizeof(disk)) || disk ||
++	    !PE_parse_boot_argn("outside-splash-tail", &splash, sizeof(splash)) || splash ||
++	    reserved_size == 0 || reserved_size % 16 || pairs_size % 16 ||
++	    arm_vm_outside_count >= ARM_VM_OUTSIDE_RANGES) {
++		return;
++	}
++	const uint64_t bytes = (uint64_t)mib << 20;
++	if (high - low + bytes > (4ULL << 30)) {
++		return;
++	}
++	for (unsigned int i = 0; arm_vm_outside_pair(reserved, reserved_size, i, &base, &end); i++) {
++		if (end < base || (base < first + bytes && end > first)) {
++			return;
++		}
++	}
++	unsigned int matches = 0;
++	for (unsigned int i = 0; arm_vm_outside_pair(pairs, pairs_size, i, &base, &end); i++) {
++		if (end < base) {
++			return;
++		}
++		if (base < first + bytes && end > first) {
++			if (base != first || end < first + bytes || end > 0xd0000000ULL) {
++				return;
++			}
++			matches++;
++		}
++	}
++	if (matches == 1) {
++		arm_vm_outside_add(first, first + bytes, NULL, 0, 0);
++		lapis_low_base = first;
++		lapis_low_size = bytes;
++		/* The sparse vm_page radix uses true PPNs, not packed indices. */
++		pmap_first_pnum = (ppnum_t)atop(first);
++	}
+ }
+ 
+ /* The runs of memory outside the span, in the order the loader listed them; false past the last. */
+@@ -2013,13 +2059,19 @@
+ 
+ 	if (arm_vm_outside_end != 0) {
+ 		/* The span of memory outside: translated, mapped page by page when its pages are adopted. */
+-		if (__improbable(ptov_index >= PTOV_TABLE_SIZE)) {
++		if (__improbable(ptov_index + (lapis_low_size != 0) >= PTOV_TABLE_SIZE)) {
+ 			panic("%s: PTOV table limit exceeded by the memory outside the span", __func__);
+ 		}
+ 		temp_ptov_table[ptov_index].pa = arm_vm_outside_base;
+ 		temp_ptov_table[ptov_index].va = arm_vm_outside_va;
+ 		temp_ptov_table[ptov_index].len = arm_vm_outside_end - arm_vm_outside_base;
+ 		++ptov_index;
++		if (lapis_low_size) {
++			temp_ptov_table[ptov_index].pa = lapis_low_base;
++			temp_ptov_table[ptov_index].va = arm_vm_outside_va_end - lapis_low_size;
++			temp_ptov_table[ptov_index].len = lapis_low_size;
++			++ptov_index;
++		}
+ 	}
+ 
+ 	// Sort in descending order of segment length.  LUT traversal is linear, so largest (most likely used)
+@@ -2277,7 +2329,7 @@
+ 		 * On 16 KiB pages an L1 entry spans 64 GiB (exceeding the kernel VA budget below the static region),
+ 		 * so align to 32 MiB twig boundaries instead.
+ 		 */
+-		const vm_map_size_t length = arm_vm_outside_end - arm_vm_outside_base;
++		const vm_map_size_t length = arm_vm_outside_end - arm_vm_outside_base + lapis_low_size;
+ #if __ARM_16K_PG__
+ 		const vm_map_address_t under = (gVirtBase & ~((vm_map_address_t)ARM_TT_TWIG_OFFMASK)) - ((vm_map_address_t)4 << 30);
+ 		arm_vm_outside_va = under - ROUND_TWIG(length);
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -2933,7 +2933,7 @@
+ 	 *	pmap_expand().
+ 	 */
+ 	/* A page's offset in the object is its index in the per-page tables: the span's pages, then those outside it. */
+-	_vm_object_allocate(mem_size + (vm_outside_last_phys - vm_outside_first_phys), pmap_object, VM_MAP_SERIAL_SPECIAL);
++	_vm_object_allocate(mem_size + (vm_outside_last_phys - vm_outside_first_phys) + lapis_low_size, pmap_object, VM_MAP_SERIAL_SPECIAL);
+ 	pmap_object->copy_strategy = MEMORY_OBJECT_COPY_NONE;
+ 
+ 	/*
+@@ -7962,10 +7962,11 @@
+ {
+ 	const pmap_paddr_t pa = ptoa(pn);
+ 
+-	if ((pa < vm_outside_first_phys) || (pa >= vm_outside_last_phys)) {
++	pmap_paddr_t offset;
++	if (!lapis_outside_offset(pa, &offset)) {
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+-	const unsigned int page = (unsigned int)atop(pa - vm_outside_first_phys);
++	const unsigned int page = (unsigned int)atop(offset);
+ 	const uint64_t bit = 1ULL << (page % 64);
+ 	if (os_atomic_load(&vm_outside_valid[page / 64], relaxed) & bit) {
+ 		return KERN_ALREADY_IN_SET;
+--- a/osfmk/arm/pmap/pmap_data.h
++++ b/osfmk/arm/pmap/pmap_data.h
+@@ -72,6 +72,23 @@
+ extern pmap_paddr_t vm_outside_first_phys, vm_outside_last_phys;
+ extern unsigned int vm_outside_first_index;
+ extern uint64_t *vm_outside_valid;
++extern pmap_paddr_t lapis_low_base, lapis_low_size;
++
++/* Byte offsets in the compact outside metadata, never in the physical gap. */
++static inline bool
++lapis_outside_offset(pmap_paddr_t pa, pmap_paddr_t *offset)
++{
++	if (pa >= vm_outside_first_phys && pa < vm_outside_last_phys) {
++		*offset = pa - vm_outside_first_phys;
++		return true;
++	}
++	if (pa >= lapis_low_base && pa - lapis_low_base < lapis_low_size) {
++		*offset = (vm_outside_last_phys - vm_outside_first_phys) + (pa - lapis_low_base);
++		return true;
++	}
++	return false;
++}
++
+ 
+ /**
+  * Return whether the given address represents a kernel-managed physical page.
+@@ -88,10 +105,11 @@
+ 	if (__probable(pa >= vm_first_phys)) {
+ 		return pa < vm_last_phys;
+ 	}
+-	if ((pa < vm_outside_first_phys) || (pa >= vm_outside_last_phys)) {
++	pmap_paddr_t offset;
++	if (!lapis_outside_offset(pa, &offset)) {
+ 		return false;
+ 	}
+-	const unsigned int page = (unsigned int)atop(pa - vm_outside_first_phys);
++	const unsigned int page = (unsigned int)atop(offset);
+ 	return (os_atomic_load(&vm_outside_valid[page / 64], relaxed) >> (page % 64)) & 1;
+ }
+ 
+@@ -119,7 +137,11 @@
+ 	if (__probable(pa >= vm_first_phys)) {
+ 		return (unsigned int)atop(pa - vm_first_phys);
+ 	}
+-	return vm_outside_first_index + (unsigned int)atop(pa - vm_outside_first_phys);
++	pmap_paddr_t offset;
++	if (!lapis_outside_offset(pa, &offset)) {
++		panic("invalid outside physical address");
++	}
++	return vm_outside_first_index + (unsigned int)atop(offset);
+ }
+ 
+ /**
+@@ -133,7 +155,15 @@
+ 	if (__probable(pai < vm_outside_first_index)) {
+ 		return vm_first_phys + ((pmap_paddr_t)pai << PAGE_SHIFT);
+ 	}
+-	return vm_outside_first_phys + ((pmap_paddr_t)(pai - vm_outside_first_index) << PAGE_SHIFT);
++	const pmap_paddr_t offset = (pmap_paddr_t)(pai - vm_outside_first_index) << PAGE_SHIFT;
++	const pmap_paddr_t mid = vm_outside_last_phys - vm_outside_first_phys;
++	if (offset < mid) {
++		return vm_outside_first_phys + offset;
++	}
++	if (offset - mid >= lapis_low_size) {
++		panic("invalid outside page index");
++	}
++	return lapis_low_base + (offset - mid);
+ }
+ 
+ /* See the definition of pv_head_table for more information. */
+--- a/osfmk/arm/pmap/pmap_data.c
++++ b/osfmk/arm/pmap/pmap_data.c
+@@ -636,7 +636,7 @@
+ 
+ 	/* Number of VM pages that span all of kernel-managed memory, then those of the memory outside the span. */
+ 	extern pmap_paddr_t arm_vm_outside_base, arm_vm_outside_end;
+-	const unsigned int outside_pages = (unsigned int)atop(arm_vm_outside_end - arm_vm_outside_base);
++	const unsigned int outside_pages = (unsigned int)atop(arm_vm_outside_end - arm_vm_outside_base + lapis_low_size);
+ 	unsigned int npages = (unsigned int)atop(mem_size) + outside_pages;
+ 	const vm_size_t outside_valid_size = ((outside_pages + 63) / 64) * sizeof(uint64_t);
+ 

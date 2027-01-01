@@ -91,7 +91,12 @@ if len(sys.argv) >= 5:
 
     outside = pairs('outside')
     assert pairs('outside-kept') == kept and not pairs('excluded')
-    assert sorted((a, a + n) for a, n in outside if a >= low) == mid + [(base, start), (end, cap)]
+    high_runs = sorted((a, a + n) for a, n in outside if a >= low)
+    # DarwinBoot's conventional-only scan rounds free ranges inward to 64 KiB.
+    strict = mid + [(base, start & ~65535), ((end + 65535) & ~65535, cap)]
+    assert high_runs in (mid + [(base, start), (end, cap)], strict)
+    if high_runs == strict:
+        print("Rounded outside map. Verify strict boot arguments separately.")
 
     # Inventory only. Even EFI-reported runs can overlap a display surface or
     # Android reservations. Never convert this estimate into an allowlist.
@@ -115,6 +120,13 @@ if len(sys.argv) >= 5:
             for x, y in deny:
                 if y:
                     pool.difference_update(range(x >> 14, (x + y + 16383) >> 14))
+            if first == 0xb8000000 and high_runs == strict:
+                size_mib = 0
+                for step in range(32, 353, 32):
+                    if not pages(first, first + (step << 20)) <= pool:
+                        break
+                    size_mib = step
+                print(f'DXE contiguous candidate prefix up to {size_mib} MiB')
             print(f'{first:#x}: {len(pool) / 64} MiB low candidates, NOT approved')
 
 
