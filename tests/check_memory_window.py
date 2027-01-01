@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Check the HA2437CC contiguous XNU window against captured and firmware maps."""
+"""Check the HA2437CC XNU window and outside runs against captured and firmware maps."""
 import re
 import struct
 import subprocess
@@ -30,31 +30,52 @@ end = start + size
 dt = read_fdt(subprocess.check_output(['dtc', '-q', '-I', 'dts', '-O', 'dtb',
                                      str(device / 'dts/tb520fu.dts')]))
 memory, = [n for n in dt.children if n.name.startswith('memory@')]
-assert registers(memory) == [(base, size)]
+low = 0x880000000
+limit = 0xAE0000000
+assert registers(memory) == [(low, limit - low)]
+assert int(board['payload']['adt']['owned_memory_floor'], 0) == base
 live = read_fdt((dump / 'live.dtb').read_bytes())
 ram, = [n for n in live.children if n.name == 'memory']
 reserved, = [n for n in live.children if n.name == 'reserved-memory']
-cursor = start
-for addr, length in sorted(registers(ram)):
-    if addr <= cursor < addr + length:
-        cursor = addr + length
-assert cursor >= end
-for node in reserved.children:
-    if 'reg' in node.properties:
-        for addr, length in registers(node):
-            assert not length or end <= addr or start >= addr + length, node.name
 iomem = (dump / 'iomem.txt').read_text()
 ranges = [(int(a,16), int(b,16)+1, k.strip()) for a,b,k in
           re.findall(r'^ *([\da-f]+)-([\da-f]+) : (.+)$', iomem, re.M)]
-assert any(a <= start and end <= b and k == 'System RAM' for a,b,k in ranges)
+mid = [(0x880000000, 0x8AF900000), (0x8B0000000, 0x8BA300000)]
+
+
+def check_ram(start, end):
+    cursor = start
+    for addr, length in sorted(registers(ram)):
+        if addr <= cursor < addr + length:
+            cursor = addr + length
+    assert cursor >= end
+    for node in reserved.children:
+        if 'reg' in node.properties:
+            for addr, length in registers(node):
+                assert not length or end <= addr or start >= addr + length, node.name
+    assert any(a <= start and end <= b and k == 'System RAM' for a,b,k in ranges)
+
+
+check_ram(start, end)
+for first, last in mid:
+    check_ram(first, last)
 top = min(a for a,b,k in ranges if k == 'reserved' and b > base)
 assert top == 0xAEFA60000 and end <= top
 mm, = (device / 'firmware/overlay').rglob('MemoryMapLib.c')
 a, n = re.search(r'"RAM_High",\s*(0x\w+),\s*(0x\w+),\s*AddMem, SYS_MEM, SYS_MEM_CAP, Conv,', mm.read_text()).groups()
 cap = int(a,0) + int(n,0)
 assert int(a,0) == base and end <= cap <= top
+assert cap == limit
+for index, (first, last) in enumerate(mid):
+    addr, length = re.search(rf'"RAM_Mid{index}",\s*(0x\w+),\s*(0x\w+),\s*AddMem, SYS_MEM, SYS_MEM_CAP, Conv,', mm.read_text()).groups()
+    assert int(addr, 0) == first and first + int(length, 0) == last
 blob = adt.read_bytes()
-for name, value in [('dram-size', size), ('dram-base', base), ('darwinboot-memory-size', size)]:
+kept = [(0xd0000000, 0x10000), (mid[0][1], mid[1][0] - mid[0][1]),
+        (mid[1][1], base + (32 << 20) - mid[1][1])]
+raw = b''.join(struct.pack('<QQ', *pair) for pair in kept)
+assert blob.count(struct.pack('<32sI', b'darwinboot-memory-outside-kept', len(raw)) + raw) == 1
+assert blob.count(struct.pack('<32sI', b'darwinboot-memory-outside', 1024) + bytes(1024)) == 1
+for name, value in [('dram-size', limit - low), ('dram-base', low), ('darwinboot-memory-floor', base), ('darwinboot-memory-size', size)]:
     key = struct.pack('<32s', name.encode())
     assert blob.count(key) == 1, name
     prop = key + struct.pack('<IQ', 8, value)
