@@ -27,6 +27,7 @@
 #include <string.h>
 #include "OriginalUsbUvcABI.h"
 #include "Tb520fuStream.h"
+#include "UvcEnumeration.h"
 
 extern kmod_info_t g_kernel_kmod_info;
 
@@ -230,6 +231,8 @@ struct UvcStats {
     IOReturn pResetRc[kLapisCamCount]{};
     IOReturn dPwrRc[kLapisCamCount]{};
     uint32_t pResetCreateCalls[kLapisCamCount]{};
+    uint32_t resetAttempts[kLapisCamCount]{};
+    uint32_t awakeMask = 0, attachedMask = 0;
     uint32_t pInitPwr[kLapisCamCount]{};
 };
 
@@ -259,6 +262,11 @@ public:
     uint32_t   camIdx = 0;
     bool       powered = true;
     IOService *createdDev = nullptr;
+    uint32_t creating = 0;
+
+    IOService *deviceIdentity() const {
+        return __atomic_load_n(&createdDev, __ATOMIC_ACQUIRE);
+    }
 
     IOReturn PORT_POWER_OFF() override {
         powered = false;
@@ -275,9 +283,11 @@ public:
         return kIOReturnSuccess;
     }
     IOService *PORT_RESET_AND_CREATE_DEVICE(uint32_t options) override {
-        if (camIdx < kLapisCamCount) gUvcStats.pResetCreateCalls[camIdx]++;
+        __atomic_add_fetch(&creating, 1u, __ATOMIC_ACQ_REL);
+        if (camIdx < kLapisCamCount) __atomic_add_fetch(&gUvcStats.pResetCreateCalls[camIdx], 1u, __ATOMIC_RELAXED);
         IOService *dev = this->PORT_CREATE_DEVICE(options);
-        if (dev) createdDev = dev;
+        if (dev) __atomic_store_n(&createdDev, dev, __ATOMIC_RELEASE);
+        __atomic_sub_fetch(&creating, 1u, __ATOMIC_RELEASE);
         return dev;
     }
     IOReturn PORT_GET_STATUS_GATED(uint32_t &status) override {
@@ -469,8 +479,8 @@ public:
         if (dev) {
             uint32_t portNum = routeOrPort;
             if (portNum > kLapisCamCount) portNum = (routeOrPort >> 20) & 0xfu;
-            const uint32_t camIdx = (portNum >= 1u && portNum <= kLapisCamCount) ? portCamMap[portNum] : portCamMap[1];
-            if (camIdx < kLapisCamCount) devByCam[camIdx] = dev;
+            const uint32_t camIdx = (portNum >= 1u && portNum <= numPorts) ? portCamMap[portNum] : uint32_t(kLapisCamCount);
+            if (camIdx < kLapisCamCount) __atomic_store_n(&devByCam[camIdx], dev, __ATOMIC_RELEASE);
             gUvcStats.devicesCreated++;
         }
         return dev;
@@ -478,10 +488,12 @@ public:
 
     IOReturn HC_DESTROY_DEVICE(IOService *dev) override {
         for (uint32_t i = 0; i < kLapisCamCount; ++i) {
-            if (devByCam[i] == dev) {
-                devByCam[i] = nullptr;
-                // The bulk worker owns the camera. Never run a sleeping
-                // hardware teardown under the USB device gate.
+            // Forget identities only. Never drain hardware under the USB gate.
+            IOService *expected = dev;
+            __atomic_compare_exchange_n(&devByCam[i], &expected, nullptr, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+            if (ports[i]) {
+                expected = dev;
+                __atomic_compare_exchange_n(&ports[i]->createdDev, &expected, nullptr, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
             }
         }
         return kIOReturnSuccess;
@@ -502,11 +514,11 @@ public:
     uint32_t camForDevice(IOService *dev) const {
         if (dev) {
             for (uint32_t i = 0; i < kLapisCamCount; ++i) {
-                if (ports[i] && (ports[i]->createdDev == dev || dev->getProvider() == ports[i]))
+                if (ports[i] && (ports[i]->deviceIdentity() == dev || dev->getProvider() == ports[i]))
                     return ports[i]->camIdx;
             }
             for (uint32_t i = 0; i < kLapisCamCount; ++i)
-                if (devByCam[i] == dev) return i;
+                if (__atomic_load_n(&devByCam[i], __ATOMIC_ACQUIRE) == dev) return i;
             const uint16_t addr = uvc_dev_get_address(dev);
             if (addr >= 1 && addr <= kLapisCamCount) return portCamMap[addr];
         }
@@ -1037,64 +1049,54 @@ extern "C" void tb520fu_uvc_start(void)
     } else {
         gUvcStats.hcPwrRc = kIOReturnSuccess;
     }
-    IOSleep(40);
-    // Phase 1: Power on and reset ALL 3 ports immediately (in order Rear -> Macro -> Front,
-    // 10ms apart) before AppleUSBHostPort's async idle-suspend (~200-250ms) can collide.
-    bool pwrForced[kLapisCamCount]{};
-    for (uint32_t i = 0; i < kLapisCamCount; ++i) {
-        Tb520fuVirtualUvcPort *p = hc->ports[i];
-        if (!p) continue;
-        gUvcStats.pInitPwr[i] = uint32_t(p->getPowerState());
-        IOReturn prc = kIOReturnSuccess;
-        if (p->getPowerState() < 3) {
-            (void)p->powerStateWillChangeTo(kIOPMPowerOn, 3, p);
-            prc = p->setPowerState(3, p);
-            (void)p->powerStateDidChangeTo(kIOPMPowerOn, 3, p);
-            pwrForced[i] = true;
+    // Ask IOPM for a temporary driver vote, independent of the port's
+    // own idle policy. Never synthesize the port PM callbacks by hand.
+    struct BootPorts {
+        Tb520fuVirtualUvcController *controller;
+        bool present(unsigned i) const { return controller->ports[i] != nullptr; }
+        bool hold(unsigned i) {
+            auto *p = controller->ports[i];
+            gUvcStats.pInitPwr[i] = uint32_t(p->getPowerState());
+            gUvcStats.pPwrRc[i] = p->changePowerStateTo(3);
+            return gUvcStats.pPwrRc[i] == kIOReturnSuccess;
         }
-        gUvcStats.pPwrRc[i] = prc;
-        gUvcStats.pResetRc[i] = uvc_port_reset(p, 0, 0);
-        IOSleep(10);
-    }
-
-    // Phase 2: Wait for all 3 ports to create their IOUSBHostDevice (retry reset only, never re-force 3->3).
-    for (int wait = 0; wait < 30; ++wait) {
-        bool allDone = true;
-        for (uint32_t i = 0; i < kLapisCamCount; ++i) {
-            Tb520fuVirtualUvcPort *p = hc->ports[i];
-            if (!p) continue;
-            if (!p->createdDev && !hc->devByCam[p->camIdx]) {
-                allDone = false;
-                if (wait == 10 || wait == 20) {
-                    if (!pwrForced[i] && p->getPowerState() < 3) {
-                        (void)p->powerStateWillChangeTo(kIOPMPowerOn, 3, p);
-                        gUvcStats.pPwrRc[i] = p->setPowerState(3, p);
-                        (void)p->powerStateDidChangeTo(kIOPMPowerOn, 3, p);
-                        pwrForced[i] = true;
-                    }
-                    gUvcStats.pResetRc[i] = uvc_port_reset(p, 0, 0);
+        bool awake(unsigned i) {
+            if (controller->ports[i]->getPowerState() != 3) return false;
+            gUvcStats.awakeMask |= 1u << i;
+            return true;
+        }
+        bool creating(unsigned i) const {
+            auto *p = controller->ports[i];
+            return __atomic_load_n(&p->creating, __ATOMIC_ACQUIRE) || p->deviceIdentity();
+        }
+        bool attached(unsigned i) const {
+            // A controller route guess is not proof that this port has a child.
+            auto *p = controller->ports[i];
+            return p->getChildEntry(gIOServicePlane) != nullptr;
+        }
+        void reset(unsigned i) {
+            ++gUvcStats.resetAttempts[i];
+            gUvcStats.pResetRc[i] = uvc_port_reset(controller->ports[i], 0, 0);
+        }
+        void sleep(unsigned ms) const { IOSleep(ms); }
+        void activate(unsigned i) {
+            auto *p = controller->ports[i];
+            IORegistryEntry *child = p->copyChildEntry(gIOServicePlane);
+            if (!child) return;
+            IOService *dev = OSDynamicCast(IOService, child);
+            if (dev && !dev->isInactive() && dev->getProvider() == p) {
+                gUvcStats.attachedMask |= 1u << i;
+                if (dev->getPowerState() < 2) {
+                    (void)dev->powerStateDidChangeTo(kIOPMPowerOn, 3, p);
+                    gUvcStats.dPwrRc[i] = dev->setPowerState(2, dev);
                 }
             }
+            child->release();
         }
-        if (allDone) break;
-        IOSleep(20);
-    }
-
-    // Phase 3: Bring all created IOUSBHostDevices to active power state 2.
-    for (uint32_t i = 0; i < kLapisCamCount; ++i) {
-        Tb520fuVirtualUvcPort *p = hc->ports[i];
-        if (!p) continue;
-        IOService *dev = p->createdDev ? p->createdDev : hc->devByCam[p->camIdx];
-        if (!dev) continue;
-        hc->devByCam[p->camIdx] = dev;
-        IOReturn drc = kIOReturnSuccess;
-        if (dev->getPowerState() < 2) {
-            (void)dev->powerStateDidChangeTo(kIOPMPowerOn, 3, p);
-            drc = dev->setPowerState(2, dev);
-        }
-        gUvcStats.dPwrRc[i] = drc;
-    }
-    IOSleep(80);
+        void release(unsigned i) { (void)controller->ports[i]->changePowerStateTo(0); }
+    } bus{hc};
+    static_assert(kLapisCamCount == 3, "enumeration state capacity");
+    lapis_uvc::enumerate(bus, kLapisCamCount);
     gUvcStats.stage = 10;
     printf("TB520FU UVC: started ports=%u devs=%u pipes=%u\n",
            gUvcStats.portsCreated, gUvcStats.devicesCreated, gUvcStats.pipesCreated);
@@ -1107,16 +1109,20 @@ extern "C" size_t tb520fu_uvc_report(char *dst, size_t cap)
     const unsigned long p0Pwr = (gUvcController && gUvcController->ports[0]) ? gUvcController->ports[0]->getPowerState() : 99ul;
     int n = snprintf(dst, cap,
         "uvc: stage=%u pwr=%lu/%lu prc=0x%x/0x%x/0x%x/0x%x rrc=0x%x/0x%x/0x%x drc=0x%x/0x%x/0x%x rcd=%u/%u/%u "
-        "ports=%u devs=%u pipes=%u ctrl=%u/%u probe=%u commit=%u bulk=%u frames=%u aborts=%u open=%u close=%u\n",
+        "ports=%u devs=%u pipes=%u ctrl=%u/%u probe=%u commit=%u bulk=%u frames=%u aborts=%u open=%u close=%u\n"
+        "enum: initial=%u/%u/%u awake=0x%x tries=%u/%u/%u attached=0x%x\n",
         gUvcStats.stage, hcPwr, p0Pwr,
         unsigned(gUvcStats.hcPwrRc), unsigned(gUvcStats.pPwrRc[0]),
         unsigned(gUvcStats.pPwrRc[1]), unsigned(gUvcStats.pPwrRc[2]),
         unsigned(gUvcStats.pResetRc[0]), unsigned(gUvcStats.pResetRc[1]), unsigned(gUvcStats.pResetRc[2]),
         unsigned(gUvcStats.dPwrRc[0]), unsigned(gUvcStats.dPwrRc[1]), unsigned(gUvcStats.dPwrRc[2]),
-        gUvcStats.pResetCreateCalls[0], gUvcStats.pResetCreateCalls[1], gUvcStats.pResetCreateCalls[2],
+        __atomic_load_n(&gUvcStats.pResetCreateCalls[0], __ATOMIC_RELAXED), __atomic_load_n(&gUvcStats.pResetCreateCalls[1], __ATOMIC_RELAXED), __atomic_load_n(&gUvcStats.pResetCreateCalls[2], __ATOMIC_RELAXED),
         gUvcStats.portsCreated, gUvcStats.devicesCreated, gUvcStats.pipesCreated,
         gUvcStats.ctrlReqs, gUvcStats.ctrlDone, gUvcStats.uvcProbeReqs, gUvcStats.uvcCommitReqs,
         gUvcStats.bulkReqs, gUvcStats.bulkFramesSent, gUvcStats.bulkAborts,
-        gUvcStats.streamOpens, gUvcStats.streamCloses);
+        gUvcStats.streamOpens, gUvcStats.streamCloses,
+        gUvcStats.pInitPwr[0], gUvcStats.pInitPwr[1], gUvcStats.pInitPwr[2],
+        gUvcStats.awakeMask, gUvcStats.resetAttempts[0], gUvcStats.resetAttempts[1],
+        gUvcStats.resetAttempts[2], gUvcStats.attachedMask);
     return n > 0 ? (size_t(n) < cap ? size_t(n) : cap - 1) : 0;
 }

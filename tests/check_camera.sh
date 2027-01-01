@@ -13,7 +13,7 @@ python3 -B "$dev/tests/check_camera_phy.py"
 python3 -B "$dev/tests/check_camera_smmu.py"
 python3 -B "$dev/scripts/lapis-camera.py" "$vendor" "$dtb" "$out/LapisTables.inc"
 flags=(-std=c++17 -DLAPIS_CAMERA_TEST -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -no-pie -fno-sanitize-recover=all -I"$out")
-for name in scanout camera camera_drain camera_isp camera_cci camera_rails camera_controller; do
+for name in uvc_enumeration scanout camera camera_drain camera_isp camera_cci camera_rails camera_controller; do
     inputs=("$dev/tests/test_$name.cpp")
     if [[ $name == camera ]]; then inputs+=("$src/Sensor.cpp"); fi
     if [[ $name == camera_controller ]]; then inputs+=("$src/Sensor.cpp" "$src/Controller.cpp"); fi
