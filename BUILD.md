@@ -342,3 +342,5 @@ printf '%s\n' "$IMG"
 | 缺少 root policies | 核对目标系统和设备仓 `scripts/policies/`，先完成同一输出目录的内核构建 |
 | 固件校验失败、音频缺失或 Wi-Fi 无法初始化 | 核对本机 vendor 版本、WCN7850 三个输入、完整 addon 清单及 HAL 对应的 owner cache |
 | 参数超限或校验失败 | 查看 `payload.json`，排查重复参数和旧产物。停止引导，修正后重新生成 payload 和 bootimg |
+
+<!-- Temporary pull_request trigger check for TB520FU host CI. Do not merge. -->
