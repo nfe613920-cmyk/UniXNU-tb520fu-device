@@ -9,6 +9,20 @@
 
 框架和设备工作树须检出同名本地分支。两版 XNU 沿用 `DEVELOPMENT_ARM64_BCM2837` 和 16 KiB 页。main 去掉板级 USB 调试通道、串口启动参数和实验性浅睡跟踪，保留无线远程登录设置、watchdogd 保护和 USB Host 驱动。dev 保留调试通道与跟踪。不要把 dev 整分支合入 main。
 
+## GitHub Actions 主机检查
+
+[TB520FU host CI](.github/workflows/tb520fu.yml) 在包含该工作流的分支推送、PR 更新时运行。PR 按目标分支检查，面向 `main` 或 `release/*` 时拒绝板级 CDC 文件、链接配置和调试启动参数。工作流只读，无需仓库密钥。
+
+本地复跑使用 Ubuntu 24.04、Git、Python 3.12、GCC/G++、device-tree-compiler 和 mtools。双系统测试从设备仓同级的 `dev/scripts/dual_sys` 和 `dev/drivers/DarwinBoot/Test` 导入模块。CI 固定了框架和 DarwinBoot 提交，更新框架时应一并核对其 DarwinBoot 子模块版本。
+
+在设备仓根目录运行以下命令。检查 PR 时可设置 `TB520FU_TARGET` 为目标分支名。
+
+```bash
+bash tests/ci-host.sh
+```
+
+检查涵盖板级配置、补丁清单、设备树编译、脚本语法、双系统布局、构建入口和 ASan/UBSan 主机测试。构建入口测试使用模拟框架命令。完整 arm64e 内核、私有固件、相机硬件测试与引导镜像仍需按下文在本地验证。
+
 ## 一次性准备
 
 1. 参阅[框架教程](https://github.com/nfe613920-cmyk/UniXNU-TB520FU/blob/main/README.zh-CN.md)准备外部依赖和 23 项 addon。教程的历史固定提交用于复现旧版本，双版本入口要求上表的分支布局。使用 Python 3.11+、mtools、flock、LLVM 18、`/opt/unixnu-linux` 和 `build/linux-mach-o/llvm-arm64e/bin/clang`。

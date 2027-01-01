@@ -1,0 +1,54 @@
+name: TB520FU host CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tb520fu-host-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out device
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tb520fu
+          persist-credentials: false
+
+      # scripts/dualboot.py imports both modules from the sibling dev tree.
+      - name: Check out framework GPT validator
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: nfe613920-cmyk/UniXNU-TB520FU
+          ref: 4732fa231e567001ecba399fbd2bb034fb66fd9e
+          path: dev
+          sparse-checkout: scripts/dual_sys
+          persist-credentials: false
+
+      - name: Check out DarwinBoot test helpers at the framework gitlink
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: UniXNU/DarwinBoot
+          ref: e27fa7b0708023282b7bc9850e2b913efe96b51c
+          path: dev/drivers/DarwinBoot
+          sparse-checkout: Test
+          persist-credentials: false
+
+      - name: Install host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends device-tree-compiler mtools
+
+      - name: Compile and run board regressions
+        working-directory: tb520fu
+        env:
+          TB520FU_TARGET: ${{ github.base_ref || github.ref_name }}
+        run: bash tests/ci-host.sh
