@@ -13,7 +13,7 @@
 
 1. 参阅[框架教程](https://github.com/nfe613920-cmyk/UniXNU-TB520FU/blob/main/README.zh-CN.md)准备外部依赖和 23 项 addon。教程的历史固定提交用于复现旧版本，双版本入口要求上表的分支布局。使用 Python 3.11+、mtools、flock、LLVM 18、`/opt/unixnu-linux` 和 `build/linux-mach-o/llvm-arm64e/bin/clang`。
 2. 每版各自准备 `<输出根目录>/uefi-sheng`（66421cb），应用对应设备仓的 `firmware/overlay/`、0001、0002，按教程为各版执行 defconfig 和 fetch 以准备独立 feeds。不要把 UEFI、feeds、临时目录或对象目录软链接到另一版。main 固件预检会在自己的 SEC 源中为串口构造函数补上条件编译，重复执行不会叠加。
-3. 从对应设备仓的 `configs/unixnu.main.toml.example` 和 `configs/unixnu.dev.toml.example` 复制到 `inputs/tb520fu/unixnu.main.toml`、`inputs/tb520fu/unixnu.dev.toml`，仅在缺少配置时创建，权限 0600。填入本机原有的私有平台种子，核对 DTB、IPSW、KernelCache、Data、蓝牙和 Iris33 固件。路径相对于 TOML 所在目录。两个配置可以共用只读输入，模板沿用 B-063 的 `combo1/addon.bin` 与 `combo1/hal/owner.bin`，如自行准备请同步修改两项路径。模板保留现有 Weather 启动限制。
+3. 从对应设备仓的 `configs/unixnu.main.toml.example` 和 `configs/unixnu.dev.toml.example` 复制到 `inputs/tb520fu/unixnu.main.toml`、`inputs/tb520fu/unixnu.dev.toml`，仅在缺少配置时创建，权限 0600。填入本机原有的私有平台种子，核对 DTB、IPSW、KernelCache、Data、蓝牙和 Iris33 固件。路径相对于 TOML 所在目录。两个配置可以共用只读输入，模板沿用 B-063 的 `combo1/addon.bin` 与 `combo1/hal/owner.bin`，如自行准备请同步修改两项路径。B-209 集成版 dev 模板已允许天气启动。复用旧 dev 配置时，仅从 `deny-exec` 的逗号分隔列表中移除 `/System/Applications/Weather.app/Contents/MacOS/Weather`。main 模板仍保留天气限制。
 4. 在根目录可用 `ln -s work/tb520fu/build-tb520fu.sh build-tb520fu.sh` 创建快捷入口。只有一个版本时可直接用所选设备仓内的脚本。
 
 ## 构建与检查
@@ -258,7 +258,7 @@ FD="$U/Build/tb520fuPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"
 test "$(stat -c %s "$FD")" = 3145728
 ```
 
-复现开发机的临时测试配置时，需限制 mobileactivationd、cryptexd 和天气启动。框架限制内核参数为 1000 字节，实测这一组合约 991 字节。下方在**独占的新检出目录**内暂时移除三项，结束时恢复。不要在多人共享或有未提交修改的设备树执行。
+以下示例针对 B-209 集成版 dev，仅限制 mobileactivationd 和 cryptexd。框架限制内核参数为 1000 字节。下方在**独占的新检出目录**内暂时移除三项，结束时恢复。不要在多人共享或有未提交修改的设备树执行。
 
 ```bash
 (
@@ -270,7 +270,7 @@ test "$(stat -c %s "$FD")" = 3145728
   sed -i '/"-noprogress",/d;/"offline-legacy-validate=1",/d;/"offline-legacy-pm=1",/d' "$D/board.toml"
   ./unixnu payload --config "$CFG" --gpu-addon "$R/bdf.bin" \
     --owner-trust-cache "$R/owner.bin" \
-    --kernel-arg deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/cryptexd,/System/Applications/Weather.app/Contents/MacOS/Weather
+    --kernel-arg deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/cryptexd
   ./unixnu bootimg --config "$CFG"
 )
 git -C "$D" diff --exit-code HEAD -- board.toml
@@ -297,7 +297,8 @@ assert digest(inputs/'data.dbr') == payload['data_ramdisk_sha256']
 args = payload['kernel_args']
 assert len(args.encode()) <= 1000
 assert {'vsync=120','platform-sleep=1','wifi=6','bt=4'} <= set(args.split())
-assert '/System/Applications/Weather.app/Contents/MacOS/Weather' in args
+assert 'deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/cryptexd' in args.split()
+assert '/System/Applications/Weather.app/Contents/MacOS/Weather' not in args
 print(len(args.encode()), 'bytes', boot['image_sha256'])
 PY
 P=::/EFI/UniXNU/Payloads
