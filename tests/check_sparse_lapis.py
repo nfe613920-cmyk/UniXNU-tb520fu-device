@@ -39,7 +39,8 @@ typedef uint64_t pmap_paddr_t,vm_map_address_t,vm_offset_t,vm_address_t;
 typedef unsigned ppnum_t,DTEntry;
 uint64_t gDramBase=0x880000000ULL,gDramSize=0x26e000000ULL,gPhysBase=0x8c1004000ULL;
 uint64_t gVirtBase=0xfffffff007004000ULL,real_phys_size=0x22c000000ULL,gPhysSize=0x22c000000ULL;
-uint64_t arm_vm_outside_base,arm_vm_outside_end,lapis_low_base,lapis_low_size;
+uint64_t arm_vm_outside_base,arm_vm_outside_end,lapis_run_base[4],lapis_run_size[4],lapis_low_size;
+unsigned lapis_run_count,extra_request;
 uint64_t vm_first_phys,vm_last_phys,vm_outside_first_phys,vm_outside_last_phys;
 unsigned arm_vm_outside_count,pmap_first_pnum,vm_outside_first_index;
 struct {uint64_t base,end;} arm_vm_outside_table[64];
@@ -48,11 +49,11 @@ uint64_t vm_outside_valid[4096];
 unsigned char used[700000];
 uint32_t request,legacy;
 uint64_t runs[][2]={{0xb8000000,0x179c0000},{0x880000000,0x2f900000},{0x8b0000000,0xa300000},
-                    {0x8c0000000,0x1000000},{0xaed010000,0xff0000},{0,0}};
+                    {0x8c0000000,0x1000000},{0xaed010000,0xff0000},{0,0},{0xa8000000,0xf1a0000},{0x84a00000,0x2100000}};
 uint64_t keep[][2]={{0xd0000000,65536},{0x8af900000,0x700000},{0x8ba300000,0x7d00000}};
 bool PE_parse_boot_argn(const char *key,uint32_t *val,size_t n) {
  if (!strcmp(key,"memory-outside")) return false;
- *val=!strcmp(key,"lapis-low")?request:legacy;return true;
+ *val=!strcmp(key,"lapis-low")?request:!strcmp(key,"lapis-extra")?extra_request:legacy;return true;
 }
 #define SecureDTLookupEntry(a,b,c) (*(c)=0,0)
 int SecureDTGetProperty(DTEntry d,const char *key,const void **data,unsigned *len) {
@@ -67,14 +68,14 @@ for name in ('lapis_outside_offset', 'pa_valid', 'pa_index', 'pai_to_pa'):
     code += function(pm, name)
 code += r"""
 void check(unsigned mib,unsigned expected) {
- request=mib;arm_vm_outside_count=0;lapis_low_base=lapis_low_size=0;
+ request=mib;arm_vm_outside_count=0;lapis_run_count=lapis_low_size=0;
  pmap_first_pnum=atop(gDramBase);
  memset(vm_outside_valid,0,sizeof vm_outside_valid);
  memset(used,0,sizeof used);
  memset(ptov_table,0,sizeof ptov_table);
  arm_vm_outside_init();
  assert(lapis_low_size==((uint64_t)expected<<20));
- assert(pmap_first_pnum==atop(expected?0xb8000000ULL:gDramBase));
+ assert(pmap_first_pnum==atop(expected==582?0x84a00000ULL:expected==550?0xaa400000ULL:expected?0xb8000000ULL:gDramBase));
  vm_first_phys=gPhysBase;vm_last_phys=gPhysBase+gPhysSize;
  vm_outside_first_index=atop(gPhysSize);
  vm_outside_first_phys=arm_vm_outside_base;vm_outside_last_phys=arm_vm_outside_end;
@@ -86,7 +87,12 @@ void check(unsigned mib,unsigned expected) {
 start = vm.index('if (arm_vm_outside_end != 0) {')
 code += vm[start:vm.index('// Sort in descending', start)]
 code += r"""
- assert(ptov_index==1+!!expected);
+ assert(ptov_index==1+!!expected+2*(expected>=550)+(expected==582));
+ assert(ptov_index+2<=PTOV_TABLE_SIZE);
+ for(unsigned k=1;k<ptov_index;k++){
+  assert(ptov_table[k-1].va+ptov_table[k-1].len==ptov_table[k].va);
+  assert(ptov_table[k].pa+ptov_table[k].len<=0xce000000ULL);
+ }
  assert(ptov_table[0].pa+ptov_table[0].len<=gPhysBase);
  if(expected) assert(ptov_table[0].va+ptov_table[0].len==ptov_table[1].va);
  unsigned n=0;
@@ -100,7 +106,9 @@ code += r"""
  assert(n==(924+expected)*64);
  for(uint64_t a=0;a<=vm_last_phys;a+=PAGE_SIZE){
   bool valid=(a>=gPhysBase&&a<vm_last_phys)||(a>=0x880000000ULL&&a<0x8af900000ULL)||
-   (a>=0x8b0000000ULL&&a<0x8ba300000ULL)||(a>=0xb8000000ULL&&a<0xb8000000ULL+lapis_low_size);
+   (a>=0x8b0000000ULL&&a<0x8ba300000ULL)||(a>=0xb8000000ULL&&a<0xb8000000ULL+((uint64_t)(expected>352?352:expected)<<20))||
+   (expected>=550&&((a>=0xaa400000&&a<0xafe00000)||(a>=0xb0200000&&a<0xb6e00000)))||
+   (expected==582&&a>=0x84a00000&&a<0x86a00000);
   assert(pa_valid(a)==valid);
   if(!valid)continue;
   unsigned j=pa_index(a);assert(j<sizeof used&&!used[j]);used[j]=1;
@@ -110,6 +118,12 @@ code += r"""
 }
 int main(void){
  for(unsigned i=0;i<=352;i+=32)check(i,i);
+ extra_request=198;check(352,550);
+ extra_request=230;check(352,582);check(32,32);
+ keep[0][0]=0xaa400000;check(352,352);keep[0][0]=0xd0000000;
+ runs[7][1]--;check(352,352);runs[7][1]++;
+ runs[6][0]++;check(352,352);runs[6][0]--;
+ extra_request=231;check(352,352);extra_request=0;
  check(31,0);check(384,0);legacy=1;check(32,0);legacy=0;
  keep[0][0]=0xb8010000;check(32,0);keep[0][0]=0xd0000000;
  runs[0][1]=0x1ffffff;check(32,0);runs[0][1]=0x179c0000;

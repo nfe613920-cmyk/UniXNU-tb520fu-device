@@ -120,6 +120,15 @@ if len(sys.argv) >= 5:
             for x, y in deny:
                 if y:
                     pool.difference_update(range(x >> 14, (x + y + 16383) >> 14))
+            # A changed EFI descriptor must not qualify for the extra runs.
+            if high_runs == strict and first in (0x84a00000, 0xa8000000):
+                expected = 0x2100000 if first == 0x84a00000 else 0xf1a0000
+                windows = ([(0x84a00000, 0x86a00000)] if first == 0x84a00000 else
+                           [(0xaa400000, 0xafe00000), (0xb0200000, 0xb6e00000)])
+                assert outside.count((first, expected)) == 1
+                for left, right in windows:
+                    assert pages(left, right) <= pool
+                    print(f'PASS candidate [{left:#x},{right:#x})')
             if first == 0xb8000000 and high_runs == strict:
                 size_mib = 0
                 for step in range(32, 353, 32):
