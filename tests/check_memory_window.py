@@ -23,7 +23,9 @@ assert board['payload']['adt']['owned_memory_excluded_ranges'] == 64
 size = int(board['payload']['adt']['owned_memory_size'], 0)
 assert size % (2 << 20) == 0 and size >= 256 << 20
 base = 0x8C0000000
-start = base + 0x4000  # Measured kernel residue modulo DarwinBoot's 32 MiB block.
+# DarwinBoot places the kernel at the virtual base's residue modulo 32 MiB.
+# HA2437CC B-210: __TEXT 0xfffffff007004000, outside table ends at 0x8c1004000.
+start = base + (0xfffffff007004000 % (32 << 20))
 end = start + size
 dt = read_fdt(subprocess.check_output(['dtc', '-q', '-I', 'dts', '-O', 'dtb',
                                      str(device / 'dts/tb520fu.dts')]))
