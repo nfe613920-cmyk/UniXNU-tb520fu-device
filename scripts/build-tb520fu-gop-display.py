@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build libTb520fuGopDisplay.a from upstream UniXNU/GopFramebuffer@06b3fbf.
+"""Build libTb520fuGopDisplay.a from upstream UniXNU/GopFramebuffer (06b3fbf or 9c23b50).
 
 Generates OriginalLegacyFramebufferABI.h and GopDisplayTraits.{h,c} from the
 verified 26C5035r IOMobileFramebufferLegacy fixture, wraps only the metaclass/
@@ -438,11 +438,6 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
             '               !putNumber(source,"IOMFBAsyncRGBCompressionSupport",0))break;',
         ),
         (
-            'setProperty("TimingElements",timings) && setProperty("IOMFBMaxSrcPixels",source)',
-            'setProperty("TimingElements",timings) && setProperty("PreferredTimingElements",timings) && '
-            'setDigitalOutMode(kDisplayColorID,kDisplayTimingID)==kIOReturnSuccess && setProperty("IOMFBMaxSrcPixels",source)',
-        ),
-        (
             '    IOReturn setDigitalOutMode(uint32_t colorID,uint32_t timingID) override {\n'
             '        if(colorID!=kDisplayColorID || timingID!=kDisplayTimingID)return kIOReturnBadArgument;\n'
             '        uint32_t width=0,height=0;getDisplayDimensions(&width,&height);\n'
@@ -483,9 +478,19 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
             raise SystemExit('NativeLegacyDisplay.cpp mode/attr anchor changed: ' + before.split('\n')[0])
         source = source.replace(before, after, 1)
 
+    # 9c23b50 publishes the preferred timing and initial mode itself.
+    timing = 'setProperty("TimingElements",timings) && '
+    pixels = 'setProperty("IOMFBMaxSrcPixels",source)'
+    preferred = 'setProperty("PreferredTimingElements",timings) &&'
+    initial = 'setDigitalOutMode(kDisplayColorID,kDisplayTimingID)==kIOReturnSuccess &&'
+    if source.count(timing + pixels) == 1:
+        source = source.replace(timing + pixels, timing + preferred + ' ' + initial + ' ' + pixels)
+    if any(source.count(anchor) != 1 for anchor in (timing, preferred, initial, pixels)):
+        raise SystemExit('NativeLegacyDisplay.cpp preferred timing or initial mode changed')
+
     # IOMobileFramebufferLegacy::start() on macOS does not call startHardware(); invoke it once
     # after parent start so bootMapping/primary are initialized before the PM gate.
-    start_anchor = '    bool startDisplay(IOService *provider) {\n        if(!native_legacy_parent_start(this,provider))return false;\n'
+    start_anchor = '        if(!native_legacy_parent_start(this,provider))return false;\n'
     if source.count(start_anchor) != 1:
         raise SystemExit('NativeLegacyDisplay.cpp startDisplay anchor changed')
     source = source.replace(
@@ -532,6 +537,10 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
     # WindowServer submits swaps before Adreno 750 finishes rendering; create fenceTimer
     # unconditionally and wait on gpuWrote(request) before CPU copy so frames are complete,
     # and reuse up to 4 read-only mappings to avoid per-frame TLB shootdowns.
+    # Older drivers return immediately. Newer ones still have to set up wakeTimer
+    # and transition the lifecycle to active after startDirect().
+    start = '        startVsync();startDirect();'
+    tail = 'return true;' if start + 'return true;' in source else ''
     perf_patches = (
         (
             '    IOTimerEventSource *fenceTimer=nullptr;\n',
@@ -581,27 +590,14 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
             '    }\n',
         ),
         (
-            '    void free() override {\n'
-            '        stopVsync();\n',
-            '    void free() override {\n'
-            '        stopVsync();tbClearSources();\n',
-        ),
-        (
-            '    void stop(IOService *provider) override {\n'
-            '        stopVsync();\n',
-            '    void stop(IOService *provider) override {\n'
-            '        stopVsync();tbClearSources();\n',
-        ),
-        (
-            '        startVsync();startDirect();return true;\n',
+            start + tail + '\n',
             '        startVsync();startDirect();\n'
             '        if(!fenceTimer) {\n'
             '            IOWorkLoop *loop=getWorkLoop();\n'
             '            IOTimerEventSource *timer=loop?IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::fenceFired):nullptr;\n'
             '            if(timer && loop->addEventSource(timer)==kIOReturnSuccess)fenceTimer=timer;\n'
             '            else OSSafeReleaseNULL(timer);\n'
-            '        }\n'
-            '        return true;\n',
+            '        }\n' + ('        return true;\n' if tail else ''),
         ),
         (
             '        IOMemoryMap *source=memory->map(kIOMapAnywhere|kIOMapReadOnly|kIOMapCopybackCache);\n'
@@ -683,6 +679,17 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
             '        transferred=true;countFormat(8);obsPath(4);\n',
         ),
     )
+    # Preserve upstream PM teardown before dropping the cached CPU mappings.
+    stop = '        stopVsync();\n'
+    finalizer = 'void finalizeStopOffGate(IOService *provider,bool fromAsync) {'
+    teardown = finalizer if finalizer in source else 'void stop(IOService *provider) override {'
+    for method in ('void free() override {', teardown):
+        body = source.partition('    ' + method + '\n')[2].partition('\n    }\n')[0]
+        if body.count(stop) != 1:
+            raise SystemExit('NativeLegacyDisplay.cpp teardown changed: ' + method)
+    if source.count(stop) != 2:
+        raise SystemExit('NativeLegacyDisplay.cpp unexpected stopVsync calls')
+    source = source.replace(stop, '        stopVsync();tbClearSources();\n')
     for before, after in perf_patches:
         if source.count(before) != 1:
             raise SystemExit('NativeLegacyDisplay.cpp perf anchor changed: ' + before.split('\n')[0])
@@ -763,7 +770,15 @@ def main():
 
     generate_abi_header(out_dir / 'OriginalLegacyFramebufferABI.h', abi)
     gen_display = out_dir / 'NativeLegacyDisplay.cpp'
-    gen_display.write_text(transform_display((gop_dir / 'NativeLegacyDisplay.cpp').read_text()))
+    display = (gop_dir / 'NativeLegacyDisplay.cpp').read_text()
+    gen_display.write_text(transform_display(display))
+    support_flags = ['-include', str(osx)]
+    # Match the C ABI of the optional board hooks in the selected driver.
+    wake = 'sheng_display_standby_wait_awake(void) __attribute__((weak_import));'
+    if display.count('bool ' + wake) == 1:
+        support_flags.append('-DTB520FU_GOP_STANDBY_STATUS=1')
+    elif display.count('void ' + wake) != 1:
+        raise SystemExit('NativeLegacyDisplay.cpp standby wake signature changed')
 
     includes = [out_dir, gop_dir, device / 'package', tree / 'build/storage-abi/include',
                 tree / '.cache/xnu-work/osfmk', tree / '.cache/xnu-work/libkern']
@@ -820,7 +835,7 @@ def main():
         (device / 'package/Tb520fuBacklight/Backlight.cpp', cpp_rec, ['-include', str(osx)]),
         (device / 'package/LapisRefresh.cpp', cpp_rec, ['-include', str(osx)]),
         (device / 'package/LapisVblank.cpp', cpp_rec, ['-include', str(osx)]),
-        (device / 'package/GopDisplaySupport.cpp', cpp_rec, ['-include', str(osx)]),
+        (device / 'package/GopDisplaySupport.cpp', cpp_rec, support_flags),
     ):
         obj = out_dir / (src.stem + '.o')
         c = compile_command(rec, src, obj, includes, extra)
