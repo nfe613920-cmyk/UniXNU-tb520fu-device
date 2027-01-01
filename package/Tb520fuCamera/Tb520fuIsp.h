@@ -36,6 +36,9 @@ struct AeAwbState {
     uint32_t yMax = 0u;
 };
 
+// SC202CS 1600x1200: VTS registers 0x320e/f = 0x04da; leave six lines.
+constexpr uint32_t kMacroMaxExposure = 1242u - 6u;
+
 struct Sc202csGainRegs {
     uint8_t coarse; // reg 0x3e09
     uint8_t fine;   // reg 0x3e07
@@ -91,6 +94,31 @@ inline uint32_t defaultBayerForCam(uint32_t camIdx)
     return (camIdx == 2u) ? kBayerBGGR : kBayerGRBG;
 }
 
+// Reconstruct BGGR at the selected photosite instead of reusing one RGB
+// triple for a whole 2x2 block. Reflect edge samples to preserve CFA phase.
+inline void macroPixel(const uint8_t *row, uint32_t stride, uint32_t w,
+                       uint32_t x, uint32_t y, int32_t &r, int32_t &g, int32_t &b)
+{
+    const auto *up = row - stride;
+    const auto *down = row + stride;
+    const unsigned l = x ? x - 1 : 1, h = x + 1 < w ? x + 1 : x - 1;
+    const int c = raw10Msb(row, x);
+    const int horiz = raw10Msb(row, l) + raw10Msb(row, h);
+    const int vert = raw10Msb(up, x) + raw10Msb(down, x);
+    if ((x ^ y) & 1u) {
+        g = c;
+        r = ((y & 1u) ? horiz : vert) >> 1;
+        b = ((y & 1u) ? vert : horiz) >> 1;
+    } else {
+        const int diag = (raw10Msb(up, l) + raw10Msb(up, h) +
+                          raw10Msb(down, l) + raw10Msb(down, h)) >> 2;
+        g = (horiz + vert) >> 2;
+        r = (y & 1u) ? c : diag;
+        b = (y & 1u) ? diag : c;
+    }
+    r -= 16; g -= 16; b -= 16;
+}
+
 // orientMask layout:
 //   bits [1:0]: Rear Main (bit0=mirrorX, bit1=flipY)
 //   bits [3:2]: Front     (bit2=mirrorX, bit3=flipY)
@@ -108,6 +136,8 @@ inline void debayerRaw10ToYuy2(const uint8_t *raw, uint32_t srcW, uint32_t srcH,
     if (cropH > srcH) cropH = srcH;
     cropH &= ~1u;
     const uint32_t yOff = ((srcH - cropH) / 2u) & ~1u;
+    // The 900-line center crop leaves room for both neighboring rows.
+    const bool macro = camIdx == 2u && bayer == kBayerBGGR && srcW == 1600u && srcH == 1200u;
     const uint32_t rGain = (st.awbRGain * st.ispGain) >> 8;
     const uint32_t gGain = st.ispGain;
     const uint32_t bGain = (st.awbBGain * st.ispGain) >> 8;
@@ -118,7 +148,7 @@ inline void debayerRaw10ToYuy2(const uint8_t *raw, uint32_t srcW, uint32_t srcH,
 
     for (uint32_t oy = 0; oy < kOutHeight; ++oy) {
         const uint32_t dy = flipY ? (kOutHeight - 1u - oy) : oy;
-        const uint32_t sy = (yOff + (dy * cropH) / kOutHeight) & ~1u;
+        const uint32_t sy = macro ? yOff + (dy * 5u + 2u) / 4u : (yOff + (dy * cropH) / kOutHeight) & ~1u;
         const uint8_t *row0 = raw + size_t(sy) * stride;
         const uint8_t *row1 = row0 + stride;
         uint8_t *out = dstYuy2 + size_t(oy) * kOutWidth * 2u;
@@ -128,33 +158,37 @@ inline void debayerRaw10ToYuy2(const uint8_t *raw, uint32_t srcW, uint32_t srcH,
             int32_t r2[2], g2[2], b2[2];
             for (uint32_t k = 0; k < 2u; ++k) {
                 const uint32_t dx = mirrorX ? (kOutWidth - 1u - (ox + k)) : (ox + k);
-                const uint32_t sx = ((dx * srcW) / kOutWidth) & ~1u;
-                const int32_t p00 = int32_t(raw10Msb(row0, sx));
-                const int32_t p10 = int32_t(raw10Msb(row0, sx + 1u));
-                const int32_t p01 = int32_t(raw10Msb(row1, sx));
-                const int32_t p11 = int32_t(raw10Msb(row1, sx + 1u));
                 int32_t rVal, gVal, bVal;
-                switch (bayer) {
-                case kBayerGRBG:
-                    rVal = p10 - 16;
-                    gVal = ((p00 + p11) >> 1) - 16;
-                    bVal = p01 - 16;
-                    break;
-                case kBayerRGGB:
-                    rVal = p00 - 16;
-                    gVal = ((p10 + p01) >> 1) - 16;
-                    bVal = p11 - 16;
-                    break;
-                case kBayerBGGR:
-                    rVal = p11 - 16;
-                    gVal = ((p10 + p01) >> 1) - 16;
-                    bVal = p00 - 16;
-                    break;
-                default: // GBRG
-                    rVal = p01 - 16;
-                    gVal = ((p00 + p11) >> 1) - 16;
-                    bVal = p10 - 16;
-                    break;
+                if (macro) {
+                    macroPixel(row0, stride, srcW, (dx * 5u + 2u) / 4u, sy, rVal, gVal, bVal);
+                } else {
+                    const uint32_t sx = ((dx * srcW) / kOutWidth) & ~1u;
+                    const int32_t p00 = int32_t(raw10Msb(row0, sx));
+                    const int32_t p10 = int32_t(raw10Msb(row0, sx + 1u));
+                    const int32_t p01 = int32_t(raw10Msb(row1, sx));
+                    const int32_t p11 = int32_t(raw10Msb(row1, sx + 1u));
+                    switch (bayer) {
+                    case kBayerGRBG:
+                        rVal = p10 - 16;
+                        gVal = ((p00 + p11) >> 1) - 16;
+                        bVal = p01 - 16;
+                        break;
+                    case kBayerRGGB:
+                        rVal = p00 - 16;
+                        gVal = ((p10 + p01) >> 1) - 16;
+                        bVal = p11 - 16;
+                        break;
+                    case kBayerBGGR:
+                        rVal = p11 - 16;
+                        gVal = ((p10 + p01) >> 1) - 16;
+                        bVal = p00 - 16;
+                        break;
+                    default: // GBRG
+                        rVal = p01 - 16;
+                        gVal = ((p00 + p11) >> 1) - 16;
+                        bVal = p10 - 16;
+                        break;
+                    }
                 }
                 if (rVal < 0) rVal = 0;
                 if (gVal < 0) gVal = 0;
@@ -212,7 +246,7 @@ inline void debayerRaw10ToYuy2(const uint8_t *raw, uint32_t srcW, uint32_t srcH,
         }
 
         const uint32_t effG = (mG * st.ispGain) >> 8;
-        const uint32_t maxExp  = (camIdx == 2u) ? 2400u : 3200u;
+        const uint32_t maxExp  = (camIdx == 2u) ? kMacroMaxExposure : 3200u;
         const uint32_t maxGain = (camIdx == 1u) ? 8192u : 16384u; // GC13A2 8x, GC13A0/SC202CS 16x
         if (effG < 34u) {
             if (st.expLines < maxExp)

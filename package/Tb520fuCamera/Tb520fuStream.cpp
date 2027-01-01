@@ -227,6 +227,7 @@ struct StreamState {
     int32_t  afBestPos = 420;
     uint32_t afBestSharp = 0;
     uint32_t afLastSharp = 0;
+    uint32_t macroSharp = 0;
     uint32_t afSkipFrames = 0;
 
     // Snapshot self-test buffer
@@ -751,7 +752,7 @@ static void applySensorAe(const Profile &p, uint32_t expLines, uint32_t gainX102
     } else if (p.slot == kLapisCamMacro) {
         // SC202CS: exposure 0x3e00..0x3e02, coarse gain 0x3e09, fine gain 0x3e07
         if (expLines < 4u) expLines = 4u;
-        if (expLines > 2400u) expLines = 2400u;
+        if (expLines > lapis_isp::kMacroMaxExposure) expLines = lapis_isp::kMacroMaxExposure;
         const auto gr = lapis_isp::encodeSc202csGain(gainX1024);
         (void)cciWrite16(p.cci, p.master, p.sid, 0x3e00u, uint8_t((expLines >> 12) & 0x0fu));
         (void)cciWrite16(p.cci, p.master, p.sid, 0x3e01u, uint8_t((expLines >> 4) & 0xffu));
@@ -1400,6 +1401,7 @@ extern "C" int tb520fu_cam_stream_open(uint32_t camIdx)
 
     // Reset AE/AWB to quick indoor starting points
     gS.isp = {};
+    __atomic_store_n(&gS.macroSharp, 0u, __ATOMIC_RELAXED);
     gS.isp.expLines  = (camIdx == kLapisCamMacro) ? 1200u : 2000u;
     gS.isp.gainX1024 = (camIdx == kLapisCamFront) ? 4096u : 2048u;
     gS.isp.ispGain   = 256u;
@@ -1495,6 +1497,8 @@ extern "C" int tb520fu_cam_stream_grab_yuy2(uint32_t camIdx, uint8_t *dstYuy2, u
     const uint32_t om = uint32_t(__atomic_load_n(&gS.orientMask, __ATOMIC_RELAXED));
     lapis_isp::debayerRaw10ToYuy2(raw, gS.streamW, gS.streamH, gS.streamStride, camIdx, om, gS.isp, dstYuy2);
     if (camIdx == kLapisCamRear) updateRearAfFromYuy2(dstYuy2);
+    if (camIdx == kLapisCamMacro)
+        __atomic_store_n(&gS.macroSharp, lapis_isp::yuy2CenterSharpness(dstYuy2), __ATOMIC_RELAXED);
     return 0;
 }
 
@@ -1571,7 +1575,7 @@ extern "C" size_t tb520fu_cam_report(char *dst, size_t cap)
     int n = snprintf(dst, cap,
         "cam: stage=%u err=%d bank=%u present=(%u,%u,%u) ids=(0x%04x,0x%04x/0x%04x,0x%04x) "
         "vcm=%u focus=%d parks=%u parkErrors=%u af=(m=%d st=%u sh=%u best=%d)\n"
-        "drains=%u addr=0x%x blocked=%u mapped=%u\nstream: active=%u cam=%u seq=%u ok=%u sof=%u bd=%u exp=%u gain=%u isp=%u awb=(%u,%u) rgb=(%u,%u,%u) y=(%u..%u) orient=0x%x\n",
+        "drains=%u addr=0x%x blocked=%u mapped=%u\nstream: active=%u cam=%u seq=%u ok=%u sof=%u bd=%u exp=%u gain=%u isp=%u awb=(%u,%u) rgb=(%u,%u,%u) y=(%u..%u) orient=0x%x macroSharp=%u\n",
         gS.stage, gS.lastErr, gS.smmuDom.bank,
         unsigned(gS.present[0]), unsigned(gS.present[1]), unsigned(gS.present[2]),
         gS.chipId[0], gS.chipId[1], gS.moduleId[1], gS.chipId[2],
@@ -1583,7 +1587,8 @@ extern "C" size_t tb520fu_cam_report(char *dst, size_t cap)
         gS.streamSofCnt, gS.streamBdCnt,
         gS.isp.expLines, gS.isp.gainX1024, gS.isp.ispGain, gS.isp.awbRGain, gS.isp.awbBGain,
         gS.isp.meanR, gS.isp.meanG, gS.isp.meanB, gS.isp.yMin, gS.isp.yMax,
-        unsigned(__atomic_load_n(&gS.orientMask, __ATOMIC_RELAXED)));
+        unsigned(__atomic_load_n(&gS.orientMask, __ATOMIC_RELAXED)),
+        unsigned(__atomic_load_n(&gS.macroSharp, __ATOMIC_RELAXED)));
     size_t used = n > 0 ? (size_t(n) < cap ? size_t(n) : cap - 1) : 0;
     if (used + 1 < cap) used += tb520fu_uvc_report(dst + used, cap - used);
     return used;

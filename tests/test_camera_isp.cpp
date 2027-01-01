@@ -101,6 +101,33 @@ int main()
     uint32_t edgeSharp = yuy2CenterSharpness(yuy2.data());
     assert(flatSharp == 0u && edgeSharp > 10000u);
 
+    // 7. SC202CS: the first two output sites used to share one Bayer quad.
+    // A narrow vertical stroke must now be visible within the YUY2 pair.
+    for (unsigned x = 0; x < mw; ++x) mr0[x] = (x & 3u) == 1u ? 840 : 160;
+    for (unsigned y = 0; y < mh; ++y)
+        packRaw10Row(mraw.data() + size_t(y) * mstride, mr0.data(), mw);
+    AeAwbState neutral{};
+    neutral.awbRGain = neutral.awbBGain = 256;
+    mst = neutral;
+    debayerRaw10ToYuy2(mraw.data(), mw, mh, mstride, 2u, 0u, mst, yuy2.data());
+    const size_t center = (360u * kOutWidth + 640u) * 2u;
+    assert(yuy2[center + 2] > yuy2[center] + 20);
+    std::vector<uint8_t> flipped(kOutBytes);
+    mst = neutral;
+    debayerRaw10ToYuy2(mraw.data(), mw, mh, mstride, 2u, 0x30u, mst, flipped.data());
+    for (size_t i = 0; i < kOutBytes; i += 2)
+        assert(yuy2[i] == flipped[kOutBytes - 2 - i]);
+
+    // 8. Dark scene: limit exposure to VTS-6 before raising sensor gain.
+    memset(mraw.data(), 0, mraw.size());
+    mst = neutral;
+    mst.expLines = 1200;
+    for (int i = 0; i < 2; ++i) {
+        debayerRaw10ToYuy2(mraw.data(), mw, mh, mstride, 2u, 0u, mst, yuy2.data());
+        assert(mst.expLines == 1236u);
+    }
+    assert(mst.gainX1024 > neutral.gainX1024);
+    puts("SC202CS fine stroke, flip and VTS limit passed");
     puts("TB520FU ISP, Bayer (GRBG/BGGR), AE/AWB, SC202CS gain and AF sharpness passed");
     return 0;
 }
