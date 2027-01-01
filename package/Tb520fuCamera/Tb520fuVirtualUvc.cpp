@@ -232,7 +232,7 @@ struct UvcStats {
     IOReturn dPwrRc[kLapisCamCount]{};
     uint32_t pResetCreateCalls[kLapisCamCount]{};
     uint32_t resetAttempts[kLapisCamCount]{};
-    uint32_t awakeMask = 0, attachedMask = 0;
+    uint32_t awakeMask = 0, attachedMask = 0, fallbackMask = 0;
     uint32_t pInitPwr[kLapisCamCount]{};
 };
 
@@ -1049,19 +1049,39 @@ extern "C" void tb520fu_uvc_start(void)
     } else {
         gUvcStats.hcPwrRc = kIOReturnSuccess;
     }
-    // Ask IOPM for a temporary driver vote, independent of the port's
-    // own idle policy. Never synthesize the port PM callbacks by hand.
+    // AppleUSBHostPort enables PowerOverrideOn, so IOPM ignores driver
+    // and child requests. Use the device request and let IOPM run callbacks.
     struct BootPorts {
         Tb520fuVirtualUvcController *controller;
+        unsigned idleTicks[kLapisCamCount]{};
         bool present(unsigned i) const { return controller->ports[i] != nullptr; }
         bool hold(unsigned i) {
             auto *p = controller->ports[i];
             gUvcStats.pInitPwr[i] = uint32_t(p->getPowerState());
-            gUvcStats.pPwrRc[i] = p->changePowerStateTo(3);
+            gUvcStats.pPwrRc[i] = p->changePowerStateToPriv(3);
             return gUvcStats.pPwrRc[i] == kIOReturnSuccess;
         }
         bool awake(unsigned i) {
-            if (controller->ports[i]->getPowerState() != 3) return false;
+            auto *p = controller->ports[i];
+            const auto level = p->getPowerState();
+            if (level != 3) {
+                // Startup can replace an early device request with idle (2).
+                // Retry once after settling. Never drive a port still off.
+                if (level != 2 || creating(i) || attached(i)) return false;
+                auto &ticks = idleTicks[i];
+                if (++ticks == 3) gUvcStats.pPwrRc[i] = p->changePowerStateToPriv(3);
+                if (ticks < 20) return false;
+                // B-216 virtual host bootstrap, once per idle port. Its
+                // callbacks do not change the IOPM-reported power state.
+                if (ticks == 20 && p->getPowerState() == 2) {
+                    gUvcStats.fallbackMask |= 1u << i;
+                    (void)p->powerStateWillChangeTo(kIOPMPowerOn, 3, p);
+                    gUvcStats.pPwrRc[i] = p->setPowerState(3, p);
+                    (void)p->powerStateDidChangeTo(kIOPMPowerOn, 3, p);
+                }
+                return (gUvcStats.fallbackMask & (1u << i)) &&
+                       gUvcStats.pPwrRc[i] == kIOReturnSuccess;
+            }
             gUvcStats.awakeMask |= 1u << i;
             return true;
         }
@@ -1093,7 +1113,12 @@ extern "C" void tb520fu_uvc_start(void)
             }
             child->release();
         }
-        void release(unsigned i) { (void)controller->ports[i]->changePowerStateTo(0); }
+        void release(unsigned i) {
+            auto *p = controller->ports[i];
+            // Do not override a transition initiated by the parent or idle timer.
+            if (p->getPowerState() == 3)
+                (void)p->changePowerStateToPriv(attached(i) ? 2 : 0);
+        }
     } bus{hc};
     static_assert(kLapisCamCount == 3, "enumeration state capacity");
     lapis_uvc::enumerate(bus, kLapisCamCount);
@@ -1110,7 +1135,7 @@ extern "C" size_t tb520fu_uvc_report(char *dst, size_t cap)
     int n = snprintf(dst, cap,
         "uvc: stage=%u pwr=%lu/%lu prc=0x%x/0x%x/0x%x/0x%x rrc=0x%x/0x%x/0x%x drc=0x%x/0x%x/0x%x rcd=%u/%u/%u "
         "ports=%u devs=%u pipes=%u ctrl=%u/%u probe=%u commit=%u bulk=%u frames=%u aborts=%u open=%u close=%u\n"
-        "enum: initial=%u/%u/%u awake=0x%x tries=%u/%u/%u attached=0x%x\n",
+        "enum: initial=%u/%u/%u awake=0x%x tries=%u/%u/%u attached=0x%x fallback=0x%x\n",
         gUvcStats.stage, hcPwr, p0Pwr,
         unsigned(gUvcStats.hcPwrRc), unsigned(gUvcStats.pPwrRc[0]),
         unsigned(gUvcStats.pPwrRc[1]), unsigned(gUvcStats.pPwrRc[2]),
@@ -1123,6 +1148,6 @@ extern "C" size_t tb520fu_uvc_report(char *dst, size_t cap)
         gUvcStats.streamOpens, gUvcStats.streamCloses,
         gUvcStats.pInitPwr[0], gUvcStats.pInitPwr[1], gUvcStats.pInitPwr[2],
         gUvcStats.awakeMask, gUvcStats.resetAttempts[0], gUvcStats.resetAttempts[1],
-        gUvcStats.resetAttempts[2], gUvcStats.attachedMask);
+        gUvcStats.resetAttempts[2], gUvcStats.attachedMask, gUvcStats.fallbackMask);
     return n > 0 ? (size_t(n) < cap ? size_t(n) : cap - 1) : 0;
 }
