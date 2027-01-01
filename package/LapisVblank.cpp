@@ -37,7 +37,8 @@ void interrupt(void *)
     uint64_t now = mach_absolute_time();
     mdp[clear] = bit;
     __asm__ volatile("dsb sy" ::: "memory");
-    if (!__atomic_load_n(&armed, __ATOMIC_ACQUIRE)) return;
+    void *cookie = __atomic_load_n(&owner, __ATOMIC_ACQUIRE);
+    if (!cookie || !__atomic_load_n(&armed, __ATOMIC_ACQUIRE)) return;
     if (lastEdge) __atomic_store_n(&period, now - lastEdge, __ATOMIC_RELAXED);
     lastEdge = now;
     __atomic_fetch_add(&edges, 1, __ATOMIC_RELAXED);
@@ -45,13 +46,24 @@ void interrupt(void *)
     if (now - __atomic_load_n(&lastSent, __ATOMIC_RELAXED) < minInterval) return;
     __atomic_store_n(&lastSent, now, __ATOMIC_RELEASE);
     __atomic_fetch_add(&sent, 1, __ATOMIC_RELAXED);
-    signalEdge(owner);
+    signalEdge(cookie);
 }
 }
 
 extern "C" int sheng_dpu_vblank_register(void (*cb)(void *), void *context)
 {
-    if (!cb || !context || mdp) return -1;
+    // GOP serializes registrations and drains callbacks on revoke. Context
+    // is an opaque generation ID, never an OSObject. SPI 115 stays attached.
+    if (!cb && !context) {
+        __atomic_store_n(&owner, (void *)nullptr, __ATOMIC_RELEASE);
+        return 0;
+    }
+    if (!cb || !context || __atomic_load_n(&owner, __ATOMIC_ACQUIRE)) return -1;
+    if (mdp) {
+        if (cb != signalEdge || __atomic_load_n(&failed, __ATOMIC_ACQUIRE)) return -1;
+        __atomic_store_n(&owner, context, __ATOMIC_RELEASE);
+        return 0;
+    }
     auto *mem = IODeviceMemory::withRange(0xae01000, 4096);
     if (!mem) return -1;
     auto *map = mem->map(kIOMapAnywhere | kIOMapInhibitCache);
@@ -65,16 +77,14 @@ extern "C" int sheng_dpu_vblank_register(void (*cb)(void *), void *context)
     const unsigned rate=lapis_refresh_hz();
     nanoseconds_to_absolutetime(750000000ull/rate,&minInterval);
     mdp = regs;
-    owner = context;
     signalEdge = cb;
-    // ArmCpu retains IRQ registrations until shutdown. Keep the callback target
-    // and the register mapping alive for the same lifetime.
+    // Keep the register mapping and callback function for the IRQ lifetime.
     if (armcpu_spi_attach(irq, false, interrupt, nullptr, nullptr, nullptr) != kIOReturnSuccess) {
         mdp = nullptr;
         map->release();
         return -1;
     }
-    static_cast<OSObject *>(context)->retain();
+    __atomic_store_n(&owner, context, __ATOMIC_RELEASE);
     return 0;
 }
 

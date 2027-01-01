@@ -771,6 +771,9 @@ def main():
     generate_abi_header(out_dir / 'OriginalLegacyFramebufferABI.h', abi)
     gen_display = out_dir / 'NativeLegacyDisplay.cpp'
     display = (gop_dir / 'NativeLegacyDisplay.cpp').read_text()
+    if ('sheng_dpu_vblank_register(hwVblankCallbackCookie,' not in display or
+            'sheng_dpu_vblank_register(nullptr,nullptr)' not in display):
+        raise SystemExit('LapisVblank requires GOP generation cookies and callback revocation')
     gen_display.write_text(transform_display(display, camera=True))
     support_flags = ['-include', str(osx)]
     # Match the C ABI of the optional board hooks in the selected driver.
