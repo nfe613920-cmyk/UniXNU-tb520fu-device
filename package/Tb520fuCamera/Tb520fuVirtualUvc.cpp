@@ -480,7 +480,8 @@ public:
         for (uint32_t i = 0; i < kLapisCamCount; ++i) {
             if (devByCam[i] == dev) {
                 devByCam[i] = nullptr;
-                tb520fu_cam_stream_close(i);
+                // The bulk worker owns the camera. Never run a sleeping
+                // hardware teardown under the USB device gate.
             }
         }
         return kIOReturnSuccess;
@@ -667,12 +668,15 @@ public:
 
         if (needStartThread) {
             thread_t thr = nullptr;
+            retain();
             if (kernel_thread_start(bulkStreamerEntry, this, &thr) == KERN_SUCCESS) {
                 thread_deallocate(thr);
             } else {
                 IOLockLock(qLock);
                 streamerRunning = false;
                 IOLockUnlock(qLock);
+                abortPipeReqs(nullptr, kIOReturnNoResources);
+                release();
             }
         }
         return kIOReturnSuccess;
@@ -740,23 +744,87 @@ public:
         return kIOReturnSuccess;
     }
 
-    bool popBulkReq(QueuedReq &out) {
+    // Only borrow the work loop across a potentially long camera operation.
+    // Abort/close can still find and complete every request in the queue.
+    struct Transfer {
+        uint32_t cam, offset, pts;
+        uint8_t fid;
+        IOWorkLoop *loop;
+    };
+
+    bool peekBulk(Transfer &t) {
         IOLockLock(qLock);
         for (size_t i = 0; i < qCount; ++i) {
-            if (queue[i].isBulk) {
-                out = queue[i];
-                for (size_t j = i + 1; j < qCount; ++j) queue[j - 1] = queue[j];
-                --qCount;
-                IOLockUnlock(qLock);
-                return true;
-            }
+            if (!queue[i].isBulk) continue;
+            t.cam = queue[i].camIdx;
+            IOService *dev = uvc_req_get_device(queue[i].req);
+            t.loop = dev ? dev->getWorkLoop() : getWorkLoop();
+            if (t.loop) t.loop->retain();
+            IOLockUnlock(qLock);
+            return true;
         }
         IOLockUnlock(qLock);
         return false;
     }
 
+    static IOReturn sendAction(OSObject *owner, void *arg, void *, void *, void *) {
+        auto *hc = static_cast<Tb520fuVirtualUvcController *>(owner);
+        hc->sendChunk(*static_cast<Transfer *>(arg));
+        return kIOReturnSuccess;
+    }
+
+    void sendChunk(Transfer &t) {
+        QueuedReq qr{};
+        IOLockLock(qLock);
+        for (size_t i = 0; i < qCount; ++i) {
+            if (!queue[i].isBulk) continue;
+            if (queue[i].camIdx != t.cam) break;
+            IOService *dev = uvc_req_get_device(queue[i].req);
+            if ((dev ? dev->getWorkLoop() : getWorkLoop()) != t.loop) break;
+            qr = queue[i];
+            for (size_t j = i + 1; j < qCount; ++j) queue[j - 1] = queue[j];
+            --qCount;
+            break;
+        }
+        IOLockUnlock(qLock);
+        if (!qr.req) return;
+        auto &frameOff = t.offset;
+        const uint32_t framePts = t.pts;
+        const uint8_t fid = t.fid;
+        IOMemoryDescriptor *buf = uvc_req_get_buffer(qr.req);
+        const uint32_t reqLen = uvc_req_get_io_length(qr.req);
+        const uint32_t maxChunk = (reqLen > 12u) ? (reqLen - 12u) : 0u;
+        const uint32_t rem = kUvcFrameBytes - frameOff;
+        const uint32_t payload = rem < maxChunk ? rem : maxChunk;
+        const bool isEof = (frameOff + payload >= kUvcFrameBytes);
+
+        uint8_t hdr[12]{};
+        hdr[0] = 12u;
+        hdr[1] = uint8_t((fid & 1u) | 0x80u | 0x04u | 0x08u | (isEof ? 0x02u : 0x00u));
+        memcpy(hdr + 2, &framePts, 4);
+        memcpy(hdr + 6, &framePts, 4);
+        const uint16_t sof = uint16_t((nowMicroframes() >> 3) & 0x7ffu);
+        memcpy(hdr + 10, &sof, 2);
+
+        uint32_t xfer = 0;
+        if (buf && reqLen >= 12u) {
+            buf->writeBytes(0, hdr, 12u);
+            if (payload > 0) buf->writeBytes(12u, yuy2Buf + frameOff, payload);
+            xfer = 12u + payload;
+        }
+        frameOff += payload;
+        if (isEof) gUvcStats.bulkFramesSent++;
+
+        uvc_req_set_status(qr.req, kIOReturnSuccess);
+        uvc_req_set_bytes_transferred(qr.req, xfer);
+        uvc_req_set_timestamp(qr.req, mach_absolute_time());
+        uvc_req_complete(qr.req);
+    }
+
     static void bulkStreamerEntry(void *arg, wait_result_t) {
-        static_cast<Tb520fuVirtualUvcController *>(arg)->bulkStreamerLoop();
+        auto *hc = static_cast<Tb520fuVirtualUvcController *>(arg);
+        hc->bulkStreamerLoop();
+        hc->release();
         thread_terminate(current_thread());
     }
 
@@ -769,6 +837,7 @@ public:
             return;
         }
 
+    restart:
         uint32_t openCam = UINT32_MAX;
         uint32_t frameOff = kUvcFrameBytes;
         uint32_t lastSeq = 0;
@@ -777,21 +846,21 @@ public:
         uint32_t idleTicks = 0;
 
         while (!streamerStop) {
-            QueuedReq qr{};
-            if (!popBulkReq(qr)) {
+            Transfer transfer{};
+            if (!peekBulk(transfer)) {
                 if (++idleTicks > 250) break;
                 IOSleep(2);
                 continue;
             }
             idleTicks = 0;
 
-            if (openCam != qr.camIdx) {
+            if (openCam != transfer.cam) {
                 if (openCam < kLapisCamCount) {
                     tb520fu_cam_stream_close(openCam);
                     gUvcStats.streamCloses++;
                 }
-                if (tb520fu_cam_stream_open(qr.camIdx) == 0) {
-                    openCam = qr.camIdx;
+                if (tb520fu_cam_stream_open(transfer.cam) == 0) {
+                    openCam = transfer.cam;
                     gUvcStats.streamOpens++;
                 } else {
                     openCam = UINT32_MAX;
@@ -815,34 +884,16 @@ public:
                 framePts = uint32_t((ns / 1000ULL) * 48ULL);
             }
 
-            IOMemoryDescriptor *buf = uvc_req_get_buffer(qr.req);
-            const uint32_t reqLen = uvc_req_get_io_length(qr.req);
-            const uint32_t maxChunk = (reqLen > 12u) ? (reqLen - 12u) : 0u;
-            const uint32_t rem = kUvcFrameBytes - frameOff;
-            const uint32_t payload = rem < maxChunk ? rem : maxChunk;
-            const bool isEof = (frameOff + payload >= kUvcFrameBytes);
-
-            uint8_t hdr[12]{};
-            hdr[0] = 12u;
-            hdr[1] = uint8_t((fid & 1u) | 0x80u | 0x04u | 0x08u | (isEof ? 0x02u : 0x00u));
-            memcpy(hdr + 2, &framePts, 4);
-            memcpy(hdr + 6, &framePts, 4);
-            const uint16_t sof = uint16_t((nowMicroframes() >> 3) & 0x7ffu);
-            memcpy(hdr + 10, &sof, 2);
-
-            uint32_t xfer = 0;
-            if (buf && reqLen >= 12u) {
-                buf->writeBytes(0, hdr, 12u);
-                if (payload > 0) buf->writeBytes(12u, yuy2Buf + frameOff, payload);
-                xfer = 12u + payload;
+            transfer.offset = frameOff;
+            transfer.pts = framePts;
+            transfer.fid = fid;
+            if (transfer.loop) {
+                transfer.loop->runAction(sendAction, this, &transfer);
+                transfer.loop->release();
+            } else {
+                sendChunk(transfer);
             }
-            frameOff += payload;
-            if (isEof) gUvcStats.bulkFramesSent++;
-
-            uvc_req_set_status(qr.req, kIOReturnSuccess);
-            uvc_req_set_bytes_transferred(qr.req, xfer);
-            uvc_req_set_timestamp(qr.req, mach_absolute_time());
-            completeReqOnWorkLoop(qr.req);
+            frameOff = transfer.offset;
         }
 
         if (openCam < kLapisCamCount) {
@@ -850,7 +901,14 @@ public:
             gUvcStats.streamCloses++;
         }
 
+        // A new submission may have arrived during the idle close.
         IOLockLock(qLock);
+        for (size_t i = 0; i < qCount && !streamerStop; ++i) {
+            if (queue[i].isBulk) {
+                IOLockUnlock(qLock);
+                goto restart;
+            }
+        }
         streamerRunning = false;
         IOLockUnlock(qLock);
     }
