@@ -13,14 +13,14 @@ python3 -B "$dev/tests/check_camera_phy.py"
 python3 -B "$dev/tests/check_camera_smmu.py"
 python3 -B "$dev/scripts/lapis-camera.py" "$vendor" "$dtb" "$out/LapisTables.inc"
 flags=(-std=c++17 -DLAPIS_CAMERA_TEST -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -no-pie -fno-sanitize-recover=all -I"$out")
-for name in scanout camera camera_cci camera_rails camera_controller; do
+for name in scanout camera camera_isp camera_cci camera_rails camera_controller; do
     inputs=("$dev/tests/test_$name.cpp")
     if [[ $name == camera ]]; then inputs+=("$src/Sensor.cpp"); fi
     if [[ $name == camera_controller ]]; then inputs+=("$src/Sensor.cpp" "$src/Controller.cpp"); fi
     g++ "${flags[@]}" "${inputs[@]}" -o "$out/$name"
     "$out/$name"
 done
-kit=$dev/../dev/kits/ArmSmmu4K
+kit=${TB520FU_FRAMEWORK:-$dev/../dev}/kits/ArmSmmu4K
 # Empty headers are isolated to this host executable. The real arm64e
 # compilation never searches the stand-in include directory.
 mkdir -p "$out/mock/IOKit"

@@ -52,6 +52,7 @@ archives = [
   "device:scripts/build-tb520fu-iris.py",
   "device:scripts/build-tb520fu-sensors.py",
   "device:scripts/build-tb520fu-otg.py",
+  "device:scripts/build-tb520fu-camera-uvc.py",
   "build-libpthread-kernel.py",
 ]
 

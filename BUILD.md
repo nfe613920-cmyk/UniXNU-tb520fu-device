@@ -96,6 +96,9 @@ cd "$F"
 
 ```bash
 export TB520FU_BT_FW="$I/firmware/vendor/bt_firmware/image"
+# B-202 集成分支使用实机匹配的 CamX 模组和设备树。
+export TB520FU_CAMERA_DIR="$ROOT/repos/proprietary_vendor_lenovo_TB520FU/proprietary/vendor/lib64/camera"
+export TB520FU_LIVE_DTB="$I/device-dump/live.dtb"
 for file in "$I/device-dump/live.dtb" "$I/UniversalMac_27.3_26C5035r_Restore.ipsw" \
   "$TB520FU_BT_FW/hmtbtfw20.tlv" "$TB520FU_BT_FW/hmtnv20_Lapis.bin" "$I/data.dbr"; do
   test -s "$file" || { echo "缺少 $file"; exit 1; }

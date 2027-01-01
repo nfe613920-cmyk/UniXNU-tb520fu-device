@@ -771,7 +771,7 @@ def main():
     generate_abi_header(out_dir / 'OriginalLegacyFramebufferABI.h', abi)
     gen_display = out_dir / 'NativeLegacyDisplay.cpp'
     display = (gop_dir / 'NativeLegacyDisplay.cpp').read_text()
-    gen_display.write_text(transform_display(display))
+    gen_display.write_text(transform_display(display, camera=True))
     support_flags = ['-include', str(osx)]
     # Match the C ABI of the optional board hooks in the selected driver.
     wake = 'sheng_display_standby_wait_awake(void) __attribute__((weak_import));'

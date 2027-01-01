@@ -359,7 +359,7 @@ extern "C" IOService *native_aes_allocate(void) { return OSTypeAlloc(NativeAES);
         (device / 'package/Tb520fuIdentity.cpp', base_flags, cpp_rec),
         (device / 'package/Tb520fuFairPlayDiag.c', base_flags, bsd_rec),
         (device / 'package/Tb520fuEthernet.cpp', base_flags, cpp_rec),
-        (device / 'package/Macos27Services.cpp', base_flags, cpp_rec),
+        (device / 'package/Macos27Services.cpp', [*base_flags, '-DLAPIS_CAMERA_INVENTORY'], cpp_rec),
         (device / 'package/BootWatchdogPolicy.c', base_flags, bsd_rec),
     ]
     sources.append((device / 'package/Tb520fuPower/Tb520fuBattery.cpp', base_flags, cpp_rec))

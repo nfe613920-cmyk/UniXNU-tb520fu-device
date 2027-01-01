@@ -10,6 +10,7 @@ Generates OriginalUsbUvcABI.h from scripts/usb-uvc-26C5035r.json, compiles:
 Relocates __TEXT,__const/__cstring/__literal* into __DATA_CONST (0 bytes __PRELINK_TEXT growth).
 """
 import json
+import os
 from pathlib import Path
 import runpy
 import struct
@@ -330,3 +331,51 @@ IOReturn uvc_port_reset(IOService *port, uint32_t delayMs, uint32_t reason)
     print(f'TB520FU Virtual UVC PAC check passed: {len(fixture["controller"]["slots"])} HC + '
           f'{len(fixture["port"]["slots"])} Port slots verified, {len(bindings)} bindings emitted')
     return [uvc_obj, stream_obj, sysctl_obj, *asm_objs]
+
+
+def main():
+    dev = Path(__file__).resolve().parents[1]
+    tree = Path.cwd()
+    out = tree / 'build/tb520fu-camera'
+    out.mkdir(parents=True, exist_ok=True)
+    records = tree / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837'
+    cpp = json.loads((records / 'iokit/DEVELOPMENT/IOPlatformExpert.cpo.json').read_text().strip().rstrip(','))
+    bsd = json.loads((records / 'bsd/DEVELOPMENT/bsd_init.o.json').read_text().strip().rstrip(','))
+    gop = runpy.run_path(str(dev / 'scripts/build-tb520fu-gop-display.py'))
+    otg = runpy.run_path(str(dev / 'scripts/build-tb520fu-otg.py'))
+    tables = runpy.run_path(str(dev / 'scripts/lapis-camera.py'))
+    require(os.getenv('TB520FU_CAMERA_DIR') and os.getenv('TB520FU_LIVE_DTB'),
+            'Set TB520FU_CAMERA_DIR and TB520FU_LIVE_DTB to the matching CamX modules and live DTB')
+    (out / 'LapisTables.inc').write_text(tables['generate'](
+        Path(os.environ['TB520FU_CAMERA_DIR']), Path(os.environ['TB520FU_LIVE_DTB'])))
+    includes = [out, tree / 'kits/ArmSmmu4K', dev / 'package', tree / 'build/storage-abi/include',
+                tree / '.cache/xnu-work/osfmk', tree / '.cache/xnu-work/libkern']
+    flags = ['-include', str(tree / 'build/tb520fu-gop-display/macos-target.h'), '-DLAPIS_CAMERA_UVC']
+    objects = []
+    for name in ('CameraService', 'Sensor', 'Controller', 'BoardIo', 'Hardware', 'FrameDomain',
+                 'XnuMachine', 'ServiceOwner', 'BoardServices', 'Session'):
+        src = dev / 'package/Tb520fuCamera' / (name + '.cpp')
+        obj = out / (name + '.o')
+        subprocess.run(gop['compile_command'](cpp, src, obj, includes, flags), cwd=cpp['directory'], check=True)
+        objects.append(obj)
+    objects.extend(build_uvc_objects(dev, tree, out, cpp, bsd, includes))
+    for i, obj in enumerate(objects):
+        if obj.stem in ('CameraService', 'Tb520fuVirtualUvc'):
+            late = obj.with_suffix('.late.o')
+            otg['defer_constructor'](obj, late, '__GLOBAL__sub_I_' + obj.stem + '.cpp')
+            objects[i] = obj = late
+        otg['relocate_text_rodata'](obj)
+
+    archive = out / 'libTb520fuCamera.a'
+    archive.unlink(missing_ok=True)
+    subprocess.run(['xcrun', 'libtool', '-static', '-o', archive, *objects], check=True)
+    digest = otg['sha'](archive)
+    stamp = records / '.tb520fu-camera-link-input'
+    if not stamp.exists() or stamp.read_text() != digest:
+        (records / 'mach.development.bcm2837.unstripped.noctf').unlink(missing_ok=True)
+        stamp.write_text(digest)
+    print(f'== wrote {archive} ({len(objects)} objects, {digest[:12]})')
+
+
+if __name__ == '__main__':
+    main()
