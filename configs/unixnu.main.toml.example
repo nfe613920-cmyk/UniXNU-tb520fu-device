@@ -13,4 +13,4 @@ trust_cache = "trust-cache.bin"
 owner_trust_cache = "../../build/tb520fu-dev/combo1/hal/owner.bin"
 gpu_addon = "../../build/tb520fu-dev/combo1/addon.bin"
 out = "../../build/tb520fu-main"
-kernel_args = ["deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/cryptexd,/System/Applications/Weather.app/Contents/MacOS/Weather"]
+kernel_args = ["deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/cryptexd"]

@@ -26,6 +26,8 @@ export UNIXNU_TOOLCHAIN=/opt/unixnu-linux CLANG_BIN=/usr/lib/llvm-18/bin
 export CROSS_CLANG="$root/build/linux-mach-o/llvm-arm64e/bin/clang"
 export TB520FU_BT_FW="$I/firmware/vendor/bt_firmware/image"
 export TB520FU_VPU_FW="$I/firmware/vendor/firmware/vpu33_4v.mbn"
+export TB520FU_CAMERA_DIR="${TB520FU_CAMERA_DIR:-$root/repos/proprietary_vendor_lenovo_TB520FU/proprietary/vendor/lib64/camera}"
+export TB520FU_LIVE_DTB="${TB520FU_LIVE_DTB:-$I/device-dump/live.dtb}"
 CFG="$I/unixnu.$v.toml"
 cd "$F"
 for tree in "$F" "$D"; do

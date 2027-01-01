@@ -33,6 +33,10 @@ struct sm8550_apps_smmu_domain {
 /* Chooses the bank, ASID and slots. Errno-style: -EINVAL arguments, -ENOTSUP an SMMU this does not drive, -EBUSY a SID already routed,
  * -ENOSPC nothing free. Nothing is written. */
 int sm8550_apps_smmu_pick(const struct sm8550_apps_smmu_io *, const uint16_t *sids, unsigned count, struct sm8550_apps_smmu_domain *);
+/* Camera only. Caller owns this exact bank. Resume requires a previously
+ * disabled Stage-1 context, no fallback to another bank or an empty bank. */
+int sm8550_apps_smmu_pick_camera(const struct sm8550_apps_smmu_io *, unsigned bank, bool resume,
+                                 struct sm8550_apps_smmu_domain *);
 /* Routes every SID to the bank (S2CR before SMR, each read back); on a mismatch the slots written so far fault again. */
 int sm8550_apps_smmu_route(const struct sm8550_apps_smmu_io *, struct sm8550_apps_smmu_domain *);
 /* The SIDs fault again and their slots are free (S2CR fault type, SMR invalid). The bank is the caller's to disable. */

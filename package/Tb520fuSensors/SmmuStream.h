@@ -9,6 +9,7 @@
 // bank below the top (NativeUfs's first choice), and nothing here panics. Portable: Read(offset) / Write(offset, value) work
 // on offsets from the SMMU base; a Write must not store from the zero register (the caller's asm guarantees it).
 #pragma once
+#include "../LapisCameraLease.h"
 #include <stdint.h>
 
 namespace pianosensors {
@@ -72,6 +73,7 @@ SmmuPlan planSmmuStream(uint16_t stream, uint64_t windowBytes, Read rd)
     p.slot = freeSlot;
   }
   for (unsigned b = p.banks - 1; b-- > 0;) {   // banks - 2 down to 0
+    if (lapis_camera_owns(b)) continue;
     if ((used[b / 64] >> (b % 64)) & 1u) continue;
     if (rd((p.pages + b) * 4096) & 1u) continue;   // translation enabled by someone
     p.bank = b;

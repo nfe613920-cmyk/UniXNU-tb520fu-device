@@ -4,6 +4,7 @@
 //
 // No IOAudioFamily: the service is an IOService plus an IOUserClient (Tb520fuAudioAbi.h), and the
 // Board routing lives in Amplifiers.cpp.
+#include "../LapisCameraLease.h"
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
@@ -355,6 +356,7 @@ static const char *configureAudioSmmu(Read rd, Write wr)
         // claim an unused APSS-accessible disabled VA64 Stage-1 context bank.
         const unsigned startBank = banks - kUfsReservedBanks - 1u;
         for (unsigned bank = startBank; bank >= 1u; --bank) {
+            if (lapis_camera_owns(bank)) continue;
             if (bankUsed[bank]) continue;
             const unsigned cbOff = (pages + bank) * 4096u;
             const unsigned cbarOff = 0x1000u + 4u * bank;

@@ -28,7 +28,7 @@ int main() {
     smmu.regs[0x20] = (1u << 30) | (1u << 27) | 128u;
     smmu.regs[0x24] = (3u << 28) | 96u;
     smmu.regs[0x28] = (1u << 12) | (1u << 4); // 4K granule, 36-bit OAS
-    // Pretend slot 0 (USB) uses bank 87, slot 1 (Wi-Fi) uses bank 86.
+    // Pretend slot 0 (USB Host) uses bank 87, slot 1 (Wi-Fi) uses bank 86.
     smmu.regs[0x800 + 0 * 4] = (1u << 31) | 0x00c0u;
     smmu.regs[0xc00 + 0 * 4] = 87u;
     smmu.regs[0x800 + 1 * 4] = (1u << 31) | 0x1400u;

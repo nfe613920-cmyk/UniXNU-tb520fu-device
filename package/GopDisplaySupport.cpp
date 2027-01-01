@@ -536,5 +536,18 @@ IOReturn qcom_dsi_backlight_set_level(int32_t) { return kIOReturnUnsupported; }
 IOReturn sheng_backlight_set_level(int32_t) { return kIOReturnUnsupported; }
 IOReturn qcom_dsi_backlight_set_nits(int32_t) { return kIOReturnUnsupported; }
 void sheng_display_standby_notify(bool) {}
+#if TB520FU_GOP_STANDBY_STATUS
+// Lapis has no separate display clock-gating provider. Refuse MMIO during
+// system sleep and let the upstream work loop retry after wake.
+extern volatile uint32_t sheng_system_sleeping;
+bool sheng_display_standby_mmio_ready(void)
+{
+    return __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) == 0;
+}
+bool sheng_display_standby_wait_awake(void) { return sheng_display_standby_mmio_ready(); }
+// The board uses direct scanout, without NativeGOPPresenter offers.
+bool native_gop_gpu_withdraw(IOService *, void *) { return false; }
+#else
 void sheng_display_standby_wait_awake(void) {}
+#endif
 }

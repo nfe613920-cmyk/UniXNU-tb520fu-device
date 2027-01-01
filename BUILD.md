@@ -13,8 +13,9 @@
 
 1. 参阅[框架教程](https://github.com/nfe613920-cmyk/UniXNU-TB520FU/blob/main/README.zh-CN.md)准备外部依赖和 23 项 addon。教程的历史固定提交用于复现旧版本，双版本入口要求上表的分支布局。使用 Python 3.11+、mtools、flock、LLVM 18、`/opt/unixnu-linux` 和 `build/linux-mach-o/llvm-arm64e/bin/clang`。
 2. 每版各自准备 `<输出根目录>/uefi-sheng`（66421cb），应用对应设备仓的 `firmware/overlay/`、0001、0002，按教程为各版执行 defconfig 和 fetch 以准备独立 feeds。不要把 UEFI、feeds、临时目录或对象目录软链接到另一版。main 固件预检会在自己的 SEC 源中为串口构造函数补上条件编译，重复执行不会叠加。
-3. 从对应设备仓的 `configs/unixnu.main.toml.example` 和 `configs/unixnu.dev.toml.example` 复制到 `inputs/tb520fu/unixnu.main.toml`、`inputs/tb520fu/unixnu.dev.toml`，仅在缺少配置时创建，权限 0600。填入本机原有的私有平台种子，核对 DTB、IPSW、KernelCache、Data、蓝牙和 Iris33 固件。路径相对于 TOML 所在目录。两个配置可以共用只读输入，模板沿用 B-063 的 `combo1/addon.bin` 与 `combo1/hal/owner.bin`，如自行准备请同步修改两项路径。模板保留现有 Weather 启动限制。
-4. 在根目录可用 `ln -s work/tb520fu/build-tb520fu.sh build-tb520fu.sh` 创建快捷入口。只有一个版本时可直接用所选设备仓内的脚本。
+3. 从对应设备仓的 `configs/unixnu.main.toml.example` 和 `configs/unixnu.dev.toml.example` 复制到 `inputs/tb520fu/unixnu.main.toml`、`inputs/tb520fu/unixnu.dev.toml`，仅在缺少配置时创建，权限 0600。填入本机原有的私有平台种子，核对 DTB、IPSW、KernelCache、Data、蓝牙和 Iris33 固件。路径相对于 TOML 所在目录。两个配置可以共用只读输入，模板沿用 B-063 的 `combo1/addon.bin` 与 `combo1/hal/owner.bin`，如自行准备请同步修改两项路径。B-222 的 main 模板允许启动天气。旧配置需从 deny-exec 列表移除 Weather 可执行路径，保留 mobileactivationd 和 cryptexd。
+4. 准备同一固件的 CamX 模组目录（TB520FU_CAMERA_DIR）与实机设备树（TB520FU_LIVE_DTB），默认路径见本仓构建脚本。使用本仓的 main 脚本构建 RELEASE。
+5. 在根目录可用 `ln -s work/tb520fu-main/build-tb520fu.sh build-tb520fu.sh` 创建快捷入口。只有一个版本时可直接用所选设备仓内的脚本。
 
 ## 构建与检查
 

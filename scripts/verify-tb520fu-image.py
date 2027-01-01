@@ -75,6 +75,16 @@ def verify(flavor, config):
         check(all(arg in words for arg in settings['kernel_args']), 'local boot arguments')
         kernel = read('Payloads/kernel.macho')
         check(kernel == (work / 'kernel/kernel.macho').read_bytes(), 'kernel')
+        if not dev:
+            for name in (b'_tb520fu_cam_uvc_boot', b'_tb520fu_uvc_start',
+                         b'_lapis_camera_hold_bank', b'_lapis_camera_ldoi3_mv'):
+                check(name in symbols, name.decode())
+            for name in (b'tb520fu_cam_yuy2', b'tb520fu_cam_snap', b'macroSharp='):
+                check(name not in kernel, name.decode())
+            check('Weather.app' not in args and 'cdc=' not in args, 'RELEASE boot policy')
+            adt = read('Payloads/kernel.macho.adt')
+            size = struct.pack('<32sIQ', b'darwinboot-memory-size', 8, 6 << 30)
+            check(adt.count(size) == 1, '6 GiB ADT')
         for marker in (b'tb710fu-cdc', b'TB710FUCDC001', b'_tb520fu_ssh_', b'LapisTraceTypecReject'):
             check((marker in kernel) == dev, marker.decode())
         for name, key in [('kernel.macho.gpuaddon', 'gpu_addon'),

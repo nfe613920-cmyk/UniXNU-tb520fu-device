@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 #include "Sm8550AppsSmmu.h"
+#include "../LapisCameraLease.h"
 #ifdef KERNEL
 #include <sys/errno.h>
 #else
@@ -12,7 +13,8 @@
 static uint32_t rd(const struct sm8550_apps_smmu_io *io, uint32_t o) {return io->read(io->context, o);}
 static void wr(const struct sm8550_apps_smmu_io *io, uint32_t o, uint32_t v) {io->write(io->context, o, v);}
 
-int sm8550_apps_smmu_pick(const struct sm8550_apps_smmu_io *io, const uint16_t *sids, unsigned count, struct sm8550_apps_smmu_domain *d)
+static int pick(const struct sm8550_apps_smmu_io *io, const uint16_t *sids, unsigned count,
+                struct sm8550_apps_smmu_domain *d, unsigned only, bool resume)
 {
     if (!io || !io->read || !io->write || !sids || !d || !count || count > SM8550_APPS_SMMU_MAX_STREAMS) return -EINVAL;
     for (unsigned i = 0; i < count; ++i) {
@@ -31,7 +33,7 @@ int sm8550_apps_smmu_pick(const struct sm8550_apps_smmu_io *io, const uint16_t *
     if ((scr0 & 1) || !(scr0 & (1u << 10))) return -ENOTSUP;   /* enabled, unmatched streams fault */
     bool used[128] = {false};
     unsigned found = 0;
-    /* Pick SMR slots from index 16 upwards first so we never race with USB
+    /* Pick SMR slots from index 16 upwards first so we never race with USB Host
      * or Wi-Fi (which scan from 0 up) or Audio (which scans from top down). */
     for (unsigned pass = 0; pass < 2 && found < count; ++pass) {
         const unsigned lo = pass == 0 ? (slots > 24u ? 16u : 0u) : 0u;
@@ -70,14 +72,22 @@ int sm8550_apps_smmu_pick(const struct sm8550_apps_smmu_io *io, const uint16_t *
      * and the top 8 banks are reserved for UFS. Scan top-down from banks - 9
      * so we pick a proven APSS-accessible bank first. */
     const unsigned start_bank = banks > 9u ? banks - 9u : banks - 2u;
+    const int camera = count == 2 && sids[0] == 0x800 && sids[1] == 0x820;
     unsigned bank = banks;
     for (unsigned step = 0; step < start_bank; ++step) {
         const unsigned i = start_bank - step;
-        if (used[i]) continue;
+        if (camera) {
+            if (i < 5 || i < ((id1 >> 16) & 255)) continue;
+#if defined(__APPLE__) || defined(LAPIS_CAMERA_TEST)
+            if (lapis_camera_reserved_bank && lapis_camera_reserved_bank() != ~0u && !lapis_camera_owns(i)) continue;
+#endif
+        } else if (lapis_camera_owns(i)) continue;
+        if ((only!=~0u && i!=only) || used[i]) continue;
         d->unused_banks++;
-        if (rd(io, 0x1000 + i * 4) || rd(io, 0x1800 + i * 4)) continue;
+        const unsigned cbar = rd(io, 0x1000 + i * 4);
+        if (cbar != (resume ? 0x1f300u : 0u) || rd(io, 0x1800 + i * 4) != (resume ? 1u : 0u)) continue;
         const unsigned cb = (pages + i) * 4096;
-        if ((rd(io, cb) & 1) || (rd(io, cb + 0x58) & 0xc00001feu)) continue;
+        if ((rd(io, cb) & (resume ? ~0u : 1u)) || (rd(io, cb + 0x58) & 0xc00001feu)) continue;
         bank = i;
         break;
     }
@@ -89,6 +99,19 @@ int sm8550_apps_smmu_pick(const struct sm8550_apps_smmu_io *io, const uint16_t *
     d->bank = bank; d->asid = asid; d->pages = pages; d->count = count;
     for (unsigned k = 0; k < count; ++k) d->sids[k] = sids[k];
     return 0;
+}
+
+int sm8550_apps_smmu_pick(const struct sm8550_apps_smmu_io *io, const uint16_t *sids, unsigned count, struct sm8550_apps_smmu_domain *d)
+{
+    return pick(io, sids, count, d, ~0u, false);
+}
+
+int sm8550_apps_smmu_pick_camera(const struct sm8550_apps_smmu_io *io, unsigned bank, bool resume,
+                                 struct sm8550_apps_smmu_domain *d)
+{
+    const uint16_t streams[] = {0x800, 0x820};
+    if (bank < 5 || bank >= 96) return -EINVAL;
+    return pick(io, streams, 2, d, bank, resume);
 }
 
 int sm8550_apps_smmu_route(const struct sm8550_apps_smmu_io *io, struct sm8550_apps_smmu_domain *d)
