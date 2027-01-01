@@ -11,9 +11,9 @@ from pathlib import Path
 device = Path(__file__).resolve().parents[1]
 if not __debug__:
     raise SystemExit('Run without -O to enable validation')
-if len(sys.argv) != 4:
-    raise SystemExit('usage: check_memory_window.py FRAMEWORK DEVICE_DUMP KERNEL_ADT')
-framework, dump, adt = map(Path, sys.argv[1:])
+if len(sys.argv) not in (4, 5, 6):
+    raise SystemExit('usage: check_memory_window.py FRAMEWORK DEVICE_DUMP KERNEL_ADT [CHOSEN_IOREG [UEFI_BUILD]]')
+framework, dump, adt = map(Path, sys.argv[1:4])
 sys.path.insert(0, str(framework / 'scripts'))
 from unixnu.devicetree import read_fdt, registers
 
@@ -31,7 +31,7 @@ dt = read_fdt(subprocess.check_output(['dtc', '-q', '-I', 'dts', '-O', 'dtb',
                                      str(device / 'dts/tb520fu.dts')]))
 memory, = [n for n in dt.children if n.name.startswith('memory@')]
 low = 0x880000000
-limit = 0xAE0000000
+limit = 0xAEE000000
 assert registers(memory) == [(low, limit - low)]
 assert int(board['payload']['adt']['owned_memory_floor'], 0) == base
 live = read_fdt((dump / 'live.dtb').read_bytes())
@@ -65,7 +65,7 @@ mm, = (device / 'firmware/overlay').rglob('MemoryMapLib.c')
 a, n = re.search(r'"RAM_High",\s*(0x\w+),\s*(0x\w+),\s*AddMem, SYS_MEM, SYS_MEM_CAP, Conv,', mm.read_text()).groups()
 cap = int(a,0) + int(n,0)
 assert int(a,0) == base and end <= cap <= top
-assert cap == limit
+assert cap == limit and top - cap >= 0x1A60000 and cap - base - size >= 32 << 20
 for index, (first, last) in enumerate(mid):
     addr, length = re.search(rf'"RAM_Mid{index}",\s*(0x\w+),\s*(0x\w+),\s*AddMem, SYS_MEM, SYS_MEM_CAP, Conv,', mm.read_text()).groups()
     assert int(addr, 0) == first and first + int(length, 0) == last
@@ -81,3 +81,52 @@ for name, value in [('dram-size', limit - low), ('dram-base', low), ('darwinboot
     prop = key + struct.pack('<IQ', 8, value)
     assert blob.count(prop) == 1, name
 print(f'PASS expected [{start:#x},{end:#x}), EFI end {cap:#x}, reserved {top:#x}, margins {cap-end:#x}/{top-end:#x}')
+
+if len(sys.argv) >= 5:
+    chosen = Path(sys.argv[4]).read_text()
+
+    def pairs(name):
+        data, = re.findall(r'"darwinboot-memory-' + name + r'"\s*=\s*<([0-9a-f]+)>', chosen)
+        return [(a, n) for a, n in struct.iter_unpack('<QQ', bytes.fromhex(data)) if n]
+
+    outside = pairs('outside')
+    assert pairs('outside-kept') == kept and not pairs('excluded')
+    assert sorted((a, a + n) for a, n in outside if a >= low) == mid + [(base, start), (end, cap)]
+
+    # Inventory only. Even EFI-reported runs can overlap a display surface or
+    # Android reservations. Never convert this estimate into an allowlist.
+    def pages(a, b):
+        return set(range((a + 16383) >> 14, b >> 14))
+
+    candidates = set()
+    for addr, length in outside:
+        if addr + length <= 1 << 32:
+            candidates.update(pages(addr, addr + length))
+    for pattern in ('RAM_Low[0-9]', 'DXE_Heap'):
+        for a, n in re.findall(rf'"{pattern}",\s*(0x\w+),\s*(0x\w+),\s*AddMem, SYS_MEM, SYS_MEM_CAP, Conv,', mm.read_text()):
+            first = int(a, 0)
+            pool = candidates & pages(first, first + int(n, 0))
+            for source in [registers(ram), [(x, y - x) for x, y, k in ranges if k == 'System RAM']]:
+                pool &= set().union(*(pages(x, x + y) for x, y in source if x < 1 << 32))
+            deny = kept + [(x, y - x) for x, y, k in ranges if k == 'reserved']
+            for node in reserved.children:
+                if 'reg' in node.properties:
+                    deny.extend(registers(node))
+            for x, y in deny:
+                if y:
+                    pool.difference_update(range(x >> 14, (x + y + 16383) >> 14))
+            print(f'{first:#x}: {len(pool) / 64} MiB low candidates, NOT approved')
+
+
+if len(sys.argv) == 6:
+    # The firmware checkout can predate the device overlay. Check linked
+    # modules too, since verifying the ADT alone misses a stale EFI limit.
+    checked = 0
+    for module in Path(sys.argv[5]).rglob('*.efi'):
+        binary = module.read_bytes()
+        pos = binary.find(struct.pack('<32s', b'RAM_High'))
+        if pos >= 0:
+            assert struct.unpack_from('<QQ', binary, pos + 32) == (base, cap - base), module
+            checked += 1
+    assert checked, 'No linked RAM_High descriptors'
+    print(f'PASS {checked} linked EFI modules')

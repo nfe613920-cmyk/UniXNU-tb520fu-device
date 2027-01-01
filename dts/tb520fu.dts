@@ -17,7 +17,7 @@
     /* ADT address envelope only. Adopt only EFI free runs outside the fixed window. */
     memory@880000000 {
         device_type = "memory";
-        reg = <0x8 0x80000000 0x2 0x60000000>;
+        reg = <0x8 0x80000000 0x2 0x6e000000>;
     };
 
     cpus {
