@@ -16,7 +16,7 @@
 
     memory@8c0000000 {
         device_type = "memory";
-        reg = <0x8 0xc0000000 0x1 0x80000000>;
+        reg = <0x8 0xc0000000 0x2 0x00000000>;
     };
 
     cpus {
