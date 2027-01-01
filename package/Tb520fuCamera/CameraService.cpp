@@ -2,6 +2,9 @@
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
 #include "BoardServices.h"
+#ifdef LAPIS_CAMERA_UVC
+extern "C" void tb520fu_cam_uvc_boot(void);
+#endif
 
 // Inventory only. Do not publish a video interface or touch camera hardware
 // until the owner can prove exclusive leases and the PHY fault semantics.
@@ -29,6 +32,9 @@ bool Tb520fuCameraService::start(IOService *provider)
 #ifdef LAPIS_CAMERA_DIAGNOSTIC
     extern void lapisProbeReady();
     lapisProbeReady();
+#endif
+#ifdef LAPIS_CAMERA_UVC
+    tb520fu_cam_uvc_boot();
 #endif
     return true;
 }

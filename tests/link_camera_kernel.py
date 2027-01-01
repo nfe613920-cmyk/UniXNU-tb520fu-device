@@ -54,9 +54,15 @@ for unit in ("CameraService.late", "BoardServices", "ServiceOwner", "Session", "
              "Controller", "FrameDomain", "Hardware", "Sensor", "XnuMachine"):
     args.append(stage(unit+".o"))
 
-probe = "__Z15lapisProbeReadyv" in output("llvm-nm", "-ju", out / "CameraService.o")
+cam_imports = output("llvm-nm", "-ju", out / "CameraService.o")
+probe = "__Z15lapisProbeReadyv" in cam_imports
+uvc = "_tb520fu_cam_uvc_boot" in cam_imports
 if probe:
     for unit in ("ProbeDiagnostic.o", "ProbeSysctl.o"):
+        args.append(stage(unit))
+if uvc:
+    for unit in ("Tb520fuVirtualUvc.late.o", "Tb520fuStream.o", "Tb520fuUvcSysctl.o",
+                 "uvc-bindings.o", "uvc-addresses.o"):
         args.append(stage(unit))
 
 # Use each common implementation once, replacing members of private copies.
@@ -114,7 +120,7 @@ if isolated:
                          r"\s*;[^\n]*\n[^\n]*\bret\b", dis):
             raise SystemExit("Unexpected UFS entry: " + fn)
     print("COW linked, no RAM store references, nine UFS stubs verified")
-print("Probe diagnostic:", probe)
+print("Probe diagnostic:", probe, "Virtual UVC:", uvc)
 if "arm64e" not in info or "NOUNDEFS" not in info or output("llvm-nm", "-ju", kernel):
     raise SystemExit("Invalid kernel link")
 print(info)

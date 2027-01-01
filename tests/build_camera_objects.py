@@ -18,10 +18,12 @@ record = tree / "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/I
 cpp = json.loads(record.read_text().strip().rstrip(","))
 includes = [out, dev.parent / "dev/kits/ArmSmmu4K", dev / "package", tree / "build/storage-abi/include",
             tree / ".cache/xnu-work/osfmk", tree / ".cache/xnu-work/libkern"]
-if sys.argv[2:] not in ([], ["--probe"]):
-    raise SystemExit("Only --probe supported")
-probe = len(sys.argv) == 3
-diag = ["-DLAPIS_CAMERA_DIAGNOSTIC"] if probe else []
+flags = set(sys.argv[2:])
+if not flags <= {"--probe", "--uvc"}:
+    raise SystemExit("Only --probe and --uvc supported")
+probe = "--probe" in flags
+uvc = "--uvc" in flags
+diag = (["-DLAPIS_CAMERA_DIAGNOSTIC"] if probe else []) + (["-DLAPIS_CAMERA_UVC"] if uvc else [])
 objects = []
 for name in ("CameraService", "Sensor", "Controller", "BoardIo", "Hardware", "FrameDomain", "XnuMachine", "ServiceOwner", "BoardServices", "Session") + (("ProbeDiagnostic",) if probe else ()):
     source = dev / "package/Tb520fuCamera" / (name + ".cpp")
@@ -49,6 +51,10 @@ if probe:
                                     [*includes, tree / ".cache/xnu-work/bsd"], diag)
     subprocess.run(cmd, cwd=bsd["directory"], check=True)
     objects.append(obj)
+if uvc:
+    bsd = json.loads((record.parents[2] / "bsd/DEVELOPMENT/bsd_init.o.json").read_text().strip().rstrip(","))
+    uvc_mod = runpy.run_path(str(dev / "scripts/build-tb520fu-camera-uvc.py"))
+    objects.extend(uvc_mod["build_uvc_objects"](dev, tree, out, cpp, bsd, includes))
 camera = objects.copy()
 # Recompile every consumer touched by the boot-lifetime reservation and
 # display/vote observations. Never reuse those archives as a link test.
@@ -83,8 +89,8 @@ for name in ("Macos27Services.cpp", "LapisVblank.cpp", "LapisRefresh.cpp", "Tb52
 gop = tree / "drivers/GopFramebuffer"
 source = out / "NativeLegacyDisplay.cpp"
 display_text = helper["transform_display"]((gop / source.name).read_text(), camera=True)
-if probe:
-    # Force the existing copy path only in this isolated diagnostic kernel.
+if probe and not uvc:
+    # Force the existing copy path only in the linear-GOP probe diagnostic kernel.
     anchor = 'unsigned mode=2;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));'
     if display_text.count(anchor) != 2:
         raise SystemExit("Unexpected direct scanout selection")
