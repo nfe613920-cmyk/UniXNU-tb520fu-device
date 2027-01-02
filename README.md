@@ -4,28 +4,40 @@
 
 **[当前构建教程和功能表](https://github.com/nfe613920-cmyk/UniXNU-TB520FU/blob/main/README.zh-CN.md)** · [框架 main](https://github.com/nfe613920-cmyk/UniXNU-TB520FU/tree/main) · [板级配置](board.toml) · [内核配置](configs/tb520fu_macos_defconfig) · [依赖锁](unixnu.lock)
 
-> 当前分支为 `main`。见 [双版本构建说明](BUILD.md)，使用同名框架分支执行 `./build-tb520fu.sh main`。保留默认传感器、120 Hz 和 23 项 addon。以下硬件记录来自历史开发版，分离后的镜像仅通过主机验证。
+## main 分支与配套版本
+
+B-222 对应框架 [4732fa2](https://github.com/nfe613920-cmyk/UniXNU-TB520FU/commit/4732fa2) 和设备 [9f9f9ad](https://github.com/nfe613920-cmyk/UniXNU-tb520fu-device/commit/9f9f9ad)。两仓请使用同名分支。当前配置为 6 GiB 内存窗口、120 Hz 和 23 项 addon。USB CDC-ACM 和 USB SSH 调试仅留在 `dev`。
+
+B-222 发布包沿用单系统 Android boot v4 头 `0x1c0001a4` 和 `LapisSlotSuccess`，保留双系统引导与 USB 2.0 Host。主线使用 RELEASE 固件，XNU 仍为 DEVELOPMENT。板级串口、USB SSH 和实验性浅睡跟踪不进入发布版。
+
+按[构建说明](BUILD.md)准备依赖、独立输出目录和[本地配置模板](configs/unixnu.main.toml.example)。从工作区根目录执行以下命令。脚本只构建并校验镜像，不会操作设备。
+
+```bash
+./work/tb520fu-main/build-tb520fu.sh main
+```
 
 ## 真机状态与代码入口
 
-设备 `6dcfe75` 完成桌面综合验收，此后到 `88a410c` 做了电源、设置持久化和 USB 专项测试。请区分以下实测范围和未完成项。
+以下为同一测试机的跨版本分项结果。每次更新仅复测部分功能。
 
 | 子系统 | 已验证 | 仍需处理 |
 | --- | --- | --- |
 | [存储](package/Tb520fuSourceStorage/) 与 [系统设置](package/BootWatchdogPolicy.c) | UFS/APFS 桌面、Apple 账号登录、App Store 下载、远程登录设置重启保持 | 沿用本机身份和持久化 Data，保留 watchdogd 保护 |
-| [GPU](package/Tb520fuA750/)、[背光](package/Tb520fuBacklight/) 与 [输入](package/Tb520fuPogo/) | NativeMetal、双 KTZ8866、触摸、主动笔、实体键、磁吸键盘和触控板 | 天气启动或窗口恢复可能导致失联。测试镜像限制启动，默认配置未包含此限制 |
+| [GPU](package/Tb520fuA750/)、[背光](package/Tb520fuBacklight/) 与 [输入](package/Tb520fuPogo/) | NativeMetal、双 KTZ8866、触摸、主动笔、实体键、磁吸键盘和触控板 | 天气连续启动退出三次通过，登录恢复与长期运行待测。 |
 | [Iris33](package/Tb520fuIris/) | H.264 720p、HEVC 720p/1080p/4K 硬编硬解及空闲恢复 | P010、VP9、Safari、长播放 |
 | [音频](package/Tb520fuAudio/) 与 [蓝牙](package/Tb520fuBluetooth/) | 六路扬声器、WCD9395 内置麦克风、蓝牙配对、播放和唤醒重连 | 保留音量限幅。蓝牙麦克风本地回放音质欠佳，双向通话待测 |
 | [Wi-Fi](package/Tb520fuWifi/) | 原生菜单、WPA2、DHCP、冷启自动加入、无线 SSH | 隐藏热点、组密钥轮换、长期稳定性 |
 | [传感器](package/Tb520fuSensors/) | 环境光、加速度、重力、方向。ADSP Fatal 和遥测失效已有检测 | 崩溃根因与恢复、磁吸盖霍尔翻转待查 |
 | [电源](package/Tb520fuPower/) 与 [浅睡](package/LapisStandby.inc) | 八核、四域 EPSS、共享 L3 调频、19 路 CPU 温控、电池显示、电源键唤醒 | **睡后插电可能无法充电**，长待机功耗待测 |
-| [USB-C](package/Tb520fuOtg/) | 电脑和原充不误启 Host，双 C 线键盘能启动 Host | 键盘未枚举，仍无灯且不能输入。USB DAC、DP 尚未验收 |
-| 其他外设 | 摄像头、振动尚未验收 | 三摄需核实供电与主摄二供，勿猜测电压 |
+| [USB-C](package/Tb520fuOtg/) | USB 2.0 Host 已在 B-197 用双 Type-C 键盘验证供电、HID 枚举和实际输入，B-198 已纳入发布包 | USB DAC 和 DP 待测 |
+| 相机 | B-222 临时引导已验证三摄预览、切换与反复关流 | 微距清晰度和跨启动稳定性待测 |
+| 其他外设 | 振动尚未验收 | 待单项验证 |
 
-## 两个可复现的问题
+## 已知问题与回归检查
 
 - **先睡后插原充**。浅睡中 PMIC 接收槽可能占满，插电后未必开始充电。手动唤醒后测到约 20 W，无法证明睡中已充电。详细事件跟踪与回归用例保留在 dev。
-- **双 C 线外接键盘**。同一键盘在 Android 工作。亮屏插入时 UCSI 为 `0x803d5804`，Host 启动一次，`PORTSC1=0x202a0`，USB2/3 端口服务与设备数均为零。对照原充 `0x400b0800`，Host 启动零次。请同时报告端口状态、枚举数量和实际输入结果。见 [角色选择](package/Tb520fuOtg/Tb520fuOtgRole.h)。
+- **USB 键盘回归**。同时检查供电、系统 HID 设备和实际输入。接电脑或原装充电器时不应误进 Host。见[角色选择](package/Tb520fuOtg/Tb520fuOtgRole.h)和 [USB2 PHY](package/Tb520fuOtg/Tb520fuUsb2Phy.h)。
+- **发布验证**。保留 [SEC 发布准备脚本](scripts/prepare-release-sec.py)及[镜像校验](scripts/verify-tb520fu-image.py)。检查串口参数和调试符号，分别验证单系统启动与双系统菜单，避免将开发版的 USB 调试通道带入发布镜像。
 
 ## 主机回归测试
 
