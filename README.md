@@ -2,33 +2,48 @@
 
 这是 Yoga Tab Plus / YOGA Pad Pro（`lapis`，SM8650）的 Format 2 板级仓库。目标系统 `26C5035r`，实测天马 NT36532 面板，默认 120 Hz。
 
-**[当前构建教程和功能表](https://github.com/nfe613920-cmyk/UniXNU-TB520FU/blob/main/README.zh-CN.md)** · [框架 dev](https://github.com/nfe613920-cmyk/UniXNU-TB520FU/tree/dev) · [板级配置](board.toml) · [内核配置](configs/tb520fu_macos_defconfig) · [依赖锁](unixnu.lock)
+**[当前构建教程和功能表](https://github.com/nfe613920-cmyk/UniXNU-TB520FU/blob/dev/README.zh-CN.md)** · [框架 dev](https://github.com/nfe613920-cmyk/UniXNU-TB520FU/tree/dev) · [板级配置](board.toml) · [内核配置](configs/tb520fu_macos_defconfig) · [依赖锁](unixnu.lock)
 
-> 当前分支为 `dev`。见 [双版本构建说明](BUILD.md)，使用同名框架分支执行 `./build-tb520fu.sh dev`。保留默认传感器、120 Hz 和 23 项 addon。以下硬件记录来自历史开发版，分离后的 dev 镜像仅通过主机验证，main 已完成桌面、Metal、扬声器和无线 SSH 基础实测。
+## dev 分支与配套版本
 
-[双系统分区规划与离线安装模拟](DUALBOOT.md) · 仅限主机文件，尚无板端安装和双系统启动功能。
+B-221 对应框架 [4732fa2](https://github.com/nfe613920-cmyk/UniXNU-TB520FU/commit/4732fa2) 和设备 [12362e9](https://github.com/nfe613920-cmyk/UniXNU-tb520fu-device/commit/12362e9)。两仓请使用同名分支。当前配置为 6 GiB 内存窗口、120 Hz 和 23 项 addon。USB CDC-ACM 和 USB SSH 调试仅留在 `dev`。
+
+B-221 使用 DEBUG 固件和持久化 NativeUfs 临时启动。系统识别到三路相机，显示和 GPU 在关流后保持正常。GOP 的 VBlank 回调使用代次编号，升级时应同时更新设备仓与框架。B-207 已实测三摄切换、反复关流和后主摄马达缓慢回位。内存扩容和 B-220 微距优化留在独立集成分支。
+
+[双系统开发记录](DUALBOOT.md) 包含历史实验。发布版的引导和 OTG 修复以 `main` 为准。请勿将开发镜像直接用于安装包。
+
+按[构建说明](BUILD.md)准备依赖、独立输出目录和[本地配置模板](configs/unixnu.dev.toml.example)。从工作区根目录执行以下命令。脚本只构建并校验镜像，不会操作设备。
+
+```bash
+export TB520FU_CAMERA_DIR="$PWD/repos/proprietary_vendor_lenovo_TB520FU/proprietary/vendor/lib64/camera"
+export TB520FU_LIVE_DTB="$PWD/inputs/tb520fu/device-dump/live.dtb"
+./work/tb520fu/build-tb520fu.sh dev
+```
+
+相机需要匹配本机的 CamX 模组文件和实时设备树。上面的路径按本地布局调整。B-221 的双系统测试额外指定了根分区和 Data 分区，打包时省略了默认开启的 `offline-legacy-validate` 与 `offline-legacy-pm`，参数共 924 字节。请核对最终镜像中的参数与实际布局。
 
 ## 真机状态与代码入口
 
-设备 `6dcfe75` 完成桌面综合验收，此后到 `88a410c` 做了电源、设置持久化和 USB 专项测试。请区分以下实测范围和未完成项。
+以下为同一测试机的跨版本分项结果。每次更新仅复测部分功能。
 
 | 子系统 | 已验证 | 仍需处理 |
 | --- | --- | --- |
 | [存储](package/Tb520fuSourceStorage/) 与 [系统设置](package/BootWatchdogPolicy.c) | UFS/APFS 桌面、Apple 账号登录、App Store 下载、远程登录设置重启保持 | 沿用本机身份和持久化 Data，保留 watchdogd 保护 |
-| [GPU](package/Tb520fuA750/)、[背光](package/Tb520fuBacklight/) 与 [输入](package/Tb520fuPogo/) | NativeMetal、双 KTZ8866、触摸、主动笔、实体键、磁吸键盘和触控板 | 天气启动或窗口恢复可能导致失联。测试镜像限制启动，默认配置未包含此限制 |
+| [GPU](package/Tb520fuA750/)、[背光](package/Tb520fuBacklight/) 与 [输入](package/Tb520fuPogo/) | NativeMetal、双 KTZ8866、触摸、主动笔、实体键、磁吸键盘和触控板 | B-209 和 B-221 均验证过天气启动。自动恢复窗口和长时间运行仍待验证。 |
 | [Iris33](package/Tb520fuIris/) | H.264 720p、HEVC 720p/1080p/4K 硬编硬解及空闲恢复 | P010、VP9、Safari、长播放 |
 | [音频](package/Tb520fuAudio/) 与 [蓝牙](package/Tb520fuBluetooth/) | 六路扬声器、WCD9395 内置麦克风、蓝牙配对、播放和唤醒重连 | 保留音量限幅。蓝牙麦克风本地回放音质欠佳，双向通话待测 |
 | [Wi-Fi](package/Tb520fuWifi/) | 原生菜单、WPA2、DHCP、冷启自动加入、无线 SSH | 隐藏热点、组密钥轮换、长期稳定性 |
 | [传感器](package/Tb520fuSensors/) | 环境光、加速度、重力、方向。ADSP Fatal 和遥测失效已有检测 | 崩溃根因与恢复、磁吸盖霍尔翻转待查 |
 | [电源](package/Tb520fuPower/) 与 [浅睡](package/LapisStandby.inc) | 八核、四域 EPSS、共享 L3 调频、19 路 CPU 温控、电池显示、电源键唤醒 | **睡后插电可能无法充电**，长待机功耗待测 |
-| [USB-C](package/Tb520fuOtg/) | 电脑和原充不误启 Host，双 C 线键盘能启动 Host | 键盘未枚举，仍无灯且不能输入。USB DAC、DP 尚未验收 |
-| [相机](package/Tb520fuCamera/) | HA2437CC 的三摄模组已只读核对，控制代码仅通过主机测试与独立编译 | 供电实测、采集和系统枚举待完成 |
+| [USB-C](package/Tb520fuOtg/) | USB 2.0 Host 已在 B-197 用双 Type-C 键盘验证供电、HID 枚举和实际输入，B-198 已纳入发布包 | USB DAC 和 DP 待测 |
+| [相机](package/Tb520fuCamera/) | 后主摄 GC13A0、微距 SC202CS、前摄 GC13A2 通过内核虚拟 UVC 1.1 接入系统。B-221 三路枚举成功，微距预览和关流各一次 | B-221 未复测连续三摄切换。微距为定焦，近摄清晰度仍待改善 |
 | 其他外设 | 振动尚未验收 | 待单项验证 |
 
-## 两个可复现的问题
+## 已知问题与回归检查
 
 - **先睡后插原充**。无缆进入浅睡，待 PMIC 四个接收槽占满后插原充，手动唤醒读取同一 `entry`。一次出现 `inserts=1`、`rejected=1`、`count=0`，早期原始值已被覆盖。新增 `LapisTraceTypecReject` 后，另一次为 `guarded=1`、`rejected=0`，bit7 比 CC 早约 201 ms。两次路径不同，保留 bit7 保护。醒后约 20 W 无法证明睡中充电。相关测试见 [Type-C](tests/test_typec_sleep.cpp) 和 [电源能力](tests/test_pm_capabilities.cpp)。
-- **双 C 线外接键盘**。同一键盘在 Android 工作。亮屏插入时 UCSI 为 `0x803d5804`，Host 启动一次，`PORTSC1=0x202a0`，USB2/3 端口服务与设备数均为零。对照原充 `0x400b0800`，Host 启动零次。请同时报告端口状态、枚举数量和实际输入结果。见 [角色选择](package/Tb520fuOtg/Tb520fuOtgRole.h)。
+- **USB 键盘回归**。同时检查供电、系统 HID 设备和实际输入。接电脑或原装充电器时不应误进 Host。见[角色选择](package/Tb520fuOtg/Tb520fuOtgRole.h)和 [USB2 PHY](package/Tb520fuOtg/Tb520fuUsb2Phy.h)。
+- **三摄回归**。可用 `system_profiler SPCameraDataType` 对照 `sysctl -n hw.tb520fu_cam_uvc`。B-221 启动时 `attached=0x7`，三个端口各分配 50 mA。端口顺序为后主、微距、前摄，`rcd` 顺序为后主、前摄、微距。关流后确认 `active=0`、`blocked=0`、`mapped=0`，并复查显示。B-217 需配合 B-219 的唤醒修复。
 
 ## 主机回归测试
 
