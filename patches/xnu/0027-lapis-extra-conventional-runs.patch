@@ -1,0 +1,149 @@
+Subject: [PATCH] lapis: admit three isolated conventional RAM runs on explicit request
+
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -395,7 +395,10 @@
+  */
+ #define ARM_VM_OUTSIDE_RANGES 64
+ /* Independent physical run, packed after the usual outside aperture in VA and PAI. */
+-SECURITY_READ_ONLY_LATE(pmap_paddr_t) lapis_low_base;
++/* The DXE prefix stays first. Each additional run has its own PTOV entry. */
++SECURITY_READ_ONLY_LATE(pmap_paddr_t) lapis_run_base[4];
++SECURITY_READ_ONLY_LATE(pmap_paddr_t) lapis_run_size[4];
++SECURITY_READ_ONLY_LATE(unsigned int) lapis_run_count;
+ SECURITY_READ_ONLY_LATE(pmap_paddr_t) lapis_low_size;
+ SECURITY_READ_ONLY_LATE(pmap_paddr_t)                   arm_vm_outside_base;
+ SECURITY_READ_ONLY_LATE(pmap_paddr_t)                   arm_vm_outside_end;
+@@ -744,11 +747,59 @@
+ 	}
+ 	if (matches == 1) {
+ 		arm_vm_outside_add(first, first + bytes, NULL, 0, 0);
+-		lapis_low_base = first;
++		lapis_run_base[0] = first;
++		lapis_run_size[0] = bytes;
++		lapis_run_count = 1;
+ 		lapis_low_size = bytes;
+ 		/* The sparse vm_page radix uses true PPNs, not packed indices. */
+ 		pmap_first_pnum = (ppnum_t)atop(first);
+ 	}
++
++	/* HA2437CC only. No MPSS, PIL, splash, ramoops, Android text/data,
++	 * firmware pages or DMA carveouts. Validate all runs before publishing. */
++	uint32_t extra = 0;
++	if (lapis_run_count != 1 || mib != 352 ||
++	    !PE_parse_boot_argn("lapis-extra", &extra, sizeof(extra)) ||
++	    (extra != 198 && extra != 230)) {
++		return;
++	}
++	const unsigned int count = extra == 230 ? 3 : 2;
++	const uint64_t starts[] = { 0xaa400000ULL, 0xb0200000ULL, 0x84a00000ULL };
++	const uint64_t ends[] = { 0xafe00000ULL, 0xb6e00000ULL, 0x86a00000ULL };
++	if (arm_vm_outside_count + count > ARM_VM_OUTSIDE_RANGES ||
++	    high - low + bytes + ((uint64_t)extra << 20) > (4ULL << 30)) {
++		return;
++	}
++	for (unsigned int j = 0; j < count; j++) {
++		matches = 0;
++		for (unsigned int i = 0; arm_vm_outside_pair(reserved, reserved_size, i, &base, &end); i++) {
++			if (base < ends[j] && end > starts[j]) {
++				return;
++			}
++		}
++		for (unsigned int i = 0; arm_vm_outside_pair(pairs, pairs_size, i, &base, &end); i++) {
++			if (base < ends[j] && end > starts[j]) {
++				/* Require the same strict conventional descriptors as the
++				 * on-device audit. A split or a changed limit disables extras. */
++				if (base != (j == 2 ? 0x84a00000ULL : 0xa8000000ULL) ||
++				    end != (j == 2 ? 0x86b00000ULL : 0xb71a0000ULL)) {
++					return;
++				}
++				matches++;
++			}
++		}
++		if (matches != 1) {
++			return;
++		}
++	}
++	for (unsigned int j = 0; j < count; j++) {
++		arm_vm_outside_add(starts[j], ends[j], NULL, 0, 0);
++		lapis_run_base[j + 1] = starts[j];
++		lapis_run_size[j + 1] = ends[j] - starts[j];
++		lapis_low_size += ends[j] - starts[j];
++		pmap_first_pnum = MIN(pmap_first_pnum, (ppnum_t)atop(starts[j]));
++	}
++	lapis_run_count += count;
+ }
+ 
+ /* The runs of memory outside the span, in the order the loader listed them; false past the last. */
+@@ -2059,17 +2110,19 @@
+ 
+ 	if (arm_vm_outside_end != 0) {
+ 		/* The span of memory outside: translated, mapped page by page when its pages are adopted. */
+-		if (__improbable(ptov_index + (lapis_low_size != 0) >= PTOV_TABLE_SIZE)) {
++		if (__improbable(ptov_index + lapis_run_count >= PTOV_TABLE_SIZE)) {
+ 			panic("%s: PTOV table limit exceeded by the memory outside the span", __func__);
+ 		}
+ 		temp_ptov_table[ptov_index].pa = arm_vm_outside_base;
+ 		temp_ptov_table[ptov_index].va = arm_vm_outside_va;
+ 		temp_ptov_table[ptov_index].len = arm_vm_outside_end - arm_vm_outside_base;
+ 		++ptov_index;
+-		if (lapis_low_size) {
+-			temp_ptov_table[ptov_index].pa = lapis_low_base;
+-			temp_ptov_table[ptov_index].va = arm_vm_outside_va_end - lapis_low_size;
+-			temp_ptov_table[ptov_index].len = lapis_low_size;
++		vm_map_address_t cursor = arm_vm_outside_va_end - lapis_low_size;
++		for (unsigned int j = 0; j < lapis_run_count; j++) {
++			temp_ptov_table[ptov_index].pa = lapis_run_base[j];
++			temp_ptov_table[ptov_index].va = cursor;
++			temp_ptov_table[ptov_index].len = lapis_run_size[j];
++			cursor += lapis_run_size[j];
+ 			++ptov_index;
+ 		}
+ 	}
+--- a/osfmk/arm/pmap/pmap_data.h
++++ b/osfmk/arm/pmap/pmap_data.h
+@@ -72,7 +72,8 @@
+ extern pmap_paddr_t vm_outside_first_phys, vm_outside_last_phys;
+ extern unsigned int vm_outside_first_index;
+ extern uint64_t *vm_outside_valid;
+-extern pmap_paddr_t lapis_low_base, lapis_low_size;
++extern pmap_paddr_t lapis_run_base[4], lapis_run_size[4], lapis_low_size;
++extern unsigned int lapis_run_count;
+ 
+ /* Byte offsets in the compact outside metadata, never in the physical gap. */
+ static inline bool
+@@ -82,9 +83,13 @@
+ 		*offset = pa - vm_outside_first_phys;
+ 		return true;
+ 	}
+-	if (pa >= lapis_low_base && pa - lapis_low_base < lapis_low_size) {
+-		*offset = (vm_outside_last_phys - vm_outside_first_phys) + (pa - lapis_low_base);
+-		return true;
++	pmap_paddr_t cursor = vm_outside_last_phys - vm_outside_first_phys;
++	for (unsigned int j = 0; j < lapis_run_count; j++) {
++		if (pa >= lapis_run_base[j] && pa - lapis_run_base[j] < lapis_run_size[j]) {
++			*offset = cursor + (pa - lapis_run_base[j]);
++			return true;
++		}
++		cursor += lapis_run_size[j];
+ 	}
+ 	return false;
+ }
+@@ -160,10 +165,14 @@
+ 	if (offset < mid) {
+ 		return vm_outside_first_phys + offset;
+ 	}
+-	if (offset - mid >= lapis_low_size) {
+-		panic("invalid outside page index");
++	pmap_paddr_t remaining = offset - mid;
++	for (unsigned int j = 0; j < lapis_run_count; j++) {
++		if (remaining < lapis_run_size[j]) {
++			return lapis_run_base[j] + remaining;
++		}
++		remaining -= lapis_run_size[j];
+ 	}
+-	return lapis_low_base + (offset - mid);
++	panic("invalid outside page index");
+ }
+ 
+ /* See the definition of pv_head_table for more information. */

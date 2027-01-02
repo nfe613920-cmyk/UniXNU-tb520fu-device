@@ -207,9 +207,10 @@ partially-occluded-display = 0
 [payload.adt]
 chip_id = "0x6050"
 unique_chip_id = "required"
-owned_memory_size = "0x180000000"
+owned_memory_size = "0x22c000000"
+owned_memory_floor = "0x8c0000000"
 owned_memory_excluded_ranges = 64
 owned_memory_outside_ranges = 64
-owned_memory_outside_reserved = ["0xd0000000:0x10000"]
+owned_memory_outside_reserved = ["0xd0000000:0x10000", "0x8af900000:0x700000", "0x8ba300000:0x7d00000"]
 packed_data_ramdisk = true
 persistent_data = true

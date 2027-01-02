@@ -54,8 +54,8 @@ gMemoryDescriptor[] = {
   {"RAM_Mid0",            0x880000000, 0x02F900000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
   {"RAM_Mid1",            0x8B0000000, 0x00A300000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
   // Top bank-1 firmware reservations start at 0xAEFA60000 on TB520FU;
-  // cap RAM_High cleanly at 0xAE0000000 (8.5 GiB) to stay clear during DarwinFlush/XNU.
-  {"RAM_High",            0x8C0000000, 0x220000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
+  // stop at 0xAEE000000, 0x1A60000 bytes before the first reserved range.
+  {"RAM_High",            0x8C0000000, 0x22E000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
 
   // Other Memory Regions
   {"IMEM_Base",           0x14680000, 0x0002A000, NoHob,  MMAP_IO, INITIALIZED, Conv,   NS_DEVICE},

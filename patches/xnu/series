@@ -23,3 +23,5 @@
 0023-serial-string-and-vmm-hide.patch
 0024-necp-allow-local-network.patch
 0025-libkern-resolve-virtual-thunks-ptmf2ptf.patch
+0026-lapis-sparse-low-memory.patch
+0027-lapis-extra-conventional-runs.patch
